@@ -112,6 +112,10 @@ def _backend_options(
     args: argparse.Namespace, config: ProofAgentConfig, backend_name: str
 ) -> dict[str, Any]:
     """Return backend-specific options for the selected adapter."""
+    if backend_name == "rocq":
+        return {
+            "index_imported_libraries": config.enable_context_search,
+        }
     return {}
 
 

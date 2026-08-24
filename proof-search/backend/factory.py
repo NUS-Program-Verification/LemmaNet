@@ -22,6 +22,7 @@ def _rocq_backend(
     library_paths: Iterable[Mapping[str, str]],
     coqproject_extra_options: Iterable[str],
     workspace: Path | None,
+    options: Mapping[str, object],
 ) -> ProverBackend:
     base = workspace.resolve() if workspace is not None else Path.cwd()
     mappings = []
@@ -34,6 +35,9 @@ def _rocq_backend(
         timeout=timeout,
         library_paths=mappings,
         coqproject_extra_options=coqproject_extra_options,
+        index_imported_libraries=bool(
+            options.get("index_imported_libraries", True)
+        ),
     )
 
 
@@ -54,6 +58,7 @@ def create_backend(
             library_paths=library_paths,
             coqproject_extra_options=coqproject_extra_options,
             workspace=workspace,
+            options=options or {},
         )
     raise UnknownBackendError(
         f"unsupported backend {name!r}; available: {', '.join(SUPPORTED_BACKENDS)}"

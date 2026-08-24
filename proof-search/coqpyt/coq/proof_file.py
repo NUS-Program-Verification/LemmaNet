@@ -348,6 +348,7 @@ class ProofFile(CoqFile):
         error_mode: str = "strict",
         use_disk_cache: bool = False,
         cache_workspace: Optional[str] = None,
+        index_imported_libraries: bool = True,
     ):
         """Creates a ProofFile.
 
@@ -371,6 +372,8 @@ class ProofFile(CoqFile):
                 loaded from the cache if their corresponing library (file) has the same text.
                 Note that caching only depends on the text of the file, so if the Coq version changes,
                 or the version of coqpyt changes, the cache should be deleted.
+            index_imported_libraries (bool, optional): If False, skip building a symbol
+                index for imported libraries. Defaults to True.
         """
         if not os.path.isabs(file_path):
             file_path = os.path.abspath(file_path)
@@ -393,20 +396,22 @@ class ProofFile(CoqFile):
         self.__error_mode = error_mode
         self.__use_disk_cache = use_disk_cache
         self.__cache_workspace = cache_workspace
+        self.__index_imported_libraries = index_imported_libraries
         self.__aux_file.didOpen()
         self.__coq_lsp_options = coq_lsp_options
 
         try:
             # We need to update the context already defined in the CoqFile
-            self.context.update(
-                _AuxFile.get_coq_context(
-                    self.timeout,
-                    workspace=self.workspace,
-                    cache_workspace=self.__cache_workspace,
-                    coq_lsp_options=coq_lsp_options,
-                    use_disk_cache=self.__use_disk_cache,
+            if self.__index_imported_libraries:
+                self.context.update(
+                    _AuxFile.get_coq_context(
+                        self.timeout,
+                        workspace=self.workspace,
+                        cache_workspace=self.__cache_workspace,
+                        coq_lsp_options=coq_lsp_options,
+                        use_disk_cache=self.__use_disk_cache,
+                    )
                 )
-            )
         except Exception as e:
             self.close()
             raise e
@@ -447,6 +452,8 @@ class ProofFile(CoqFile):
                 if term is not None and term not in res:
                     res.append(term)
             elif FileContext.is_notation(el):
+                if not self.__index_imported_libraries:
+                    continue
                 stack.append(el[1:])
 
                 notation_name = el[2][1]
@@ -1029,7 +1036,11 @@ class ProofFile(CoqFile):
             self.__step(step(), sign == -1)
 
             import_step = self.prev_step if sign == 1 else self.curr_step
-            if self.context.expr(import_step)[0] in ["VernacRequire", "VernacImport"]:
+            if (
+                self.__index_imported_libraries
+                and self.context.expr(import_step)[0]
+                in ["VernacRequire", "VernacImport"]
+            ):
                 self.__update_libraries()
 
         last, slice = sign == 1, (initial_steps_taken, self.steps_taken)

@@ -99,11 +99,13 @@ class CoqPytBackend(ProverBackend):
         session_factory: Callable[..., CoqPytSession] = CoqPytSession,
         library_paths: Iterable[CoqLibraryPath] = (),
         coqproject_extra_options: Iterable[str] = (),
+        index_imported_libraries: bool = True,
     ) -> None:
         self._timeout = timeout
         self._session_factory = session_factory
         self._library_paths = tuple(library_paths)
         self._coqproject_extra_options = tuple(coqproject_extra_options)
+        self._index_imported_libraries = index_imported_libraries
         self._lifecycle = LifecycleState.CREATED
         self._session: CoqPytSession | None = None
         self._theorem: TheoremIdentity | None = None
@@ -171,6 +173,7 @@ class CoqPytBackend(ProverBackend):
             ),
             coqproject_extra_options=list(self._coqproject_extra_options),
             timeout=self._timeout,
+            index_imported_libraries=self._index_imported_libraries,
         )
         self._temporary_directory = temporary_directory
         self._working_path = working_path

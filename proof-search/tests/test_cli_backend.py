@@ -83,6 +83,14 @@ def test_factory_keeps_rocq_as_default_and_forwards_project_options(tmp_path):
     assert backend._coqproject_extra_options == ("-arg -w",)
 
 
+def test_factory_can_disable_imported_library_indexing():
+    backend = create_backend(
+        "rocq", options={"index_imported_libraries": False}
+    )
+
+    assert backend._index_imported_libraries is False
+
+
 def test_factory_rejects_unknown_backends():
     with pytest.raises(UnknownBackendError):
         create_backend("unknown")

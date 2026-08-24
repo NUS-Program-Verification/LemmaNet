@@ -25,7 +25,8 @@ class CoqPytSession:
                  auto_setup_coqproject: bool = False,
                  coqproject_extra_options: Optional[List[str]] = None,
                  cache_workspace: Optional[str] = None,
-                 timeout: int = 10):
+                 timeout: int = 10,
+                 index_imported_libraries: bool = True):
         """
         Initialize the low-level CoqPyt session.
 
@@ -46,6 +47,7 @@ class CoqPytSession:
         self.coqproject_extra_options = coqproject_extra_options or []
 
         self.timeout = timeout
+        self.index_imported_libraries = index_imported_libraries
         self.proof_file = None
         self.proof = None
         # Steps already present when the proof was loaded belong to the
@@ -143,7 +145,8 @@ class CoqPytSession:
                 workspace=self.workspace,  # Use the workspace if set
                 cache_workspace=self.cache_workspace,
                 timeout=self.timeout,
-                use_disk_cache=True
+                use_disk_cache=True,
+                index_imported_libraries=self.index_imported_libraries,
             )
             self.proof_file.run()
 
