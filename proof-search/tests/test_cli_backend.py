@@ -294,7 +294,7 @@ def test_backend_name_reaches_the_real_context_manager(tmp_path):
     )
     context_manager = components["controller"].context_manager
     assert context_manager.chat_session.backend_name == "rocq"
-    assert "Coq" in context_manager.chat_session.messages[0]["content"]
+    assert "Rocq 9.0.0" in context_manager.chat_session.messages[0]["content"]
 
     prompt = context_manager.build_initial_prompt(proof_tree_str="")
     assert "demo_theorem" in prompt

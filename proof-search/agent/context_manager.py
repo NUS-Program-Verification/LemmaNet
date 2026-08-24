@@ -41,7 +41,7 @@ class BackendPromptProfile:
 
 
 _ROCQ_PROFILE = BackendPromptProfile(
-    display_name="Coq (8.18.0)",
+    display_name="Rocq 9.0.0",
     tactic_examples="'intros.', 'apply H.', 'reflexivity.'",
     query_help=(
         "- Search [identifier]: Find theorems about a specific identifier\n"
@@ -54,7 +54,7 @@ _ROCQ_PROFILE = BackendPromptProfile(
         "- About [identifier]: Show type, universe info, and transparency"
     ),
     unsound_examples="'admit' or similar tactics",
-    helper_lemma_native="Coq's assert tactic",
+    helper_lemma_native="Rocq's assert tactic",
 )
 
 _LEAN_PROFILE = BackendPromptProfile(

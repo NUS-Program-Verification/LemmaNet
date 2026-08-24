@@ -106,7 +106,7 @@ def test_unknown_backend_name_falls_back_to_rocq_rather_than_raising():
 
 
 @pytest.mark.parametrize("backend_name, expected, forbidden", [
-    ("rocq", "Coq (8.18.0)", ("Lean", "Isabelle")),
+    ("rocq", "Rocq 9.0.0", ("Lean", "Isabelle")),
     ("lean", "Lean 4 (4.21.0)", ("Coq", "Isabelle")),
     ("isabelle", "Isabelle/HOL (Isabelle2025-2)", ("Coq", "Lean 4")),
 ])
