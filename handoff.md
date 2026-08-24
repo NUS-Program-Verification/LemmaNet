@@ -14,4 +14,6 @@
 
 ## Next task
 
-Push `contrib/lean-wired` and open its PR with base `contrib/lean-backend`.
+Review the narrow fork stack [#1](https://github.com/dingf3ng/LemmaNet/pull/1) → [#3](https://github.com/dingf3ng/LemmaNet/pull/3) → [#6](https://github.com/dingf3ng/LemmaNet/pull/6). The corresponding upstream sequence is [#3](https://github.com/NUS-Program-Verification/LemmaNet/pull/3) → [#5](https://github.com/NUS-Program-Verification/LemmaNet/pull/5) → draft [#8](https://github.com/NUS-Program-Verification/LemmaNet/pull/8).
+
+After upstream #5 merges, rebase this branch onto the updated upstream `main`, push with `--force-with-lease`, and mark #8 ready for review.
