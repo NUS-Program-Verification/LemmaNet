@@ -19,7 +19,6 @@ import pandas as pd
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Any
-from coqpyt.coq.proof_file import ProofFile
 from utils.logger import setup_logger
 
 
@@ -76,7 +75,7 @@ class ProofRecorder:
             # Don't clear existing records on error - keep what we have
             pass
 
-    def start_proof_recording(self, proof_file: ProofFile, theorem_name: str = None, metadata: Dict[str, Any] = None):
+    def start_proof_recording(self, proof_file: Path, theorem_name: str = None, metadata: Dict[str, Any] = None):
         """
         Start recording a new proof attempt.
         
@@ -95,8 +94,8 @@ class ProofRecorder:
          
             self.active_proof = {
                 'session_id': self.current_session_id,
-                'proof_file': proof_file.path,
-                'proof_file_full_path': proof_file.path,
+                'proof_file': str(proof_file),
+                'proof_file_full_path': str(proof_file),
                 'theorem_name': theorem_name or 'unnamed',
                 'start_time': datetime.now().isoformat(),
                 'metadata': metadata or {},

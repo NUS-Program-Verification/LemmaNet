@@ -14,6 +14,7 @@ class LLMConfig:
     api_base: Optional[str] = None
     timeout: int = 30
     enable_caching: bool = True
+    max_cost_usd: Optional[float] = None
 
 @dataclass
 class CoqConfig:
@@ -36,10 +37,27 @@ class InteractiveConfig:
     enabled: bool = False
 
 @dataclass
+class IsabelleConfig:
+    """Configuration for the Isabelle backend."""
+    logic: str = "HOL"
+    session_dirs: List[str] = field(default_factory=list)
+    automation: Optional[str] = "apply auto"
+
+@dataclass
+class BackendConfig:
+    """Selected prover backend."""
+    name: str = "isabelle"
+
+
+
+
+@dataclass
 class ProofAgentConfig:
     """Main configuration for the proof agent."""
     llm: LLMConfig
     coq: CoqConfig
+    isabelle: IsabelleConfig = field(default_factory=IsabelleConfig)
+    backend: BackendConfig = field(default_factory=BackendConfig)
     interactive: InteractiveConfig = field(default_factory=InteractiveConfig)
 
     # General settings
@@ -57,6 +75,7 @@ class ProofAgentConfig:
     enable_rollback: bool = True
     max_context_search: int = 3
     max_errors: int = 3
+    max_state_chars: int = 12_000
     
     @classmethod
     def from_file(cls, config_path: str) -> 'ProofAgentConfig':
@@ -82,6 +101,8 @@ class ProofAgentConfig:
         return cls(
             llm=LLMConfig(**llm_config),
             coq=CoqConfig(**config_dict.get('coq', {})),
+            isabelle=IsabelleConfig(**config_dict.get('isabelle', {})),
+            backend=BackendConfig(**config_dict.get('backend', {})),
             interactive=InteractiveConfig(**config_dict.get('interactive', {})),
             log_level=config_dict.get("log_level", "INFO"),
             log_file=config_dict.get("log_file"),
@@ -95,6 +116,7 @@ class ProofAgentConfig:
             enable_recording=ablation.get("enable_recording", True),
             max_context_search=ablation.get("max_context_search", 3),
             max_errors=ablation.get("max_errors", 3),
+            max_state_chars=ablation.get("max_state_chars", 12_000),
         )
     
     @classmethod
@@ -140,6 +162,8 @@ class ProofAgentConfig:
         config_dict = {
             'llm': asdict(self.llm),
             'coq': asdict(self.coq),
+            'isabelle': asdict(self.isabelle),
+            'backend': asdict(self.backend),
             'enable_rollback': self.enable_rollback,
             'log_level': self.log_level,
             'log_file': self.log_file,
@@ -153,7 +177,7 @@ class ProofAgentConfig:
         """Update configuration from dictionary."""
         for key, value in updates.items():
             if hasattr(self, key):
-                if key in ['llm', 'coq']:
+                if key in ['llm', 'coq', 'isabelle', 'backend']:
                     # Update nested config objects
                     config_obj = getattr(self, key)
                     for sub_key, sub_value in value.items():
