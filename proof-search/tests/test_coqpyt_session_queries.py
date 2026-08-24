@@ -1,5 +1,8 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 """
-Diagnostic script to understand CoqInterface capabilities
+Diagnostic script to understand CoqPytSession capabilities
 """
 import sys
 from pathlib import Path
@@ -7,23 +10,23 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 
-def test_coq_interface_initialization():
-    """Test CoqInterface initialization with full query command testing."""
-    print("\n🔬 Testing CoqInterface Initialization (Enhanced search() method)")
+def test_coqpyt_session_initialization():
+    """Test CoqPytSession initialization with full query command testing."""
+    print("\n🔬 Testing CoqPytSession Initialization (Enhanced search() method)")
     print("=" * 50)
     
     proof_file_path = PROJECT_ROOT / "examples" / "main_loop_invariant_2_established_Coq.v"
     
     try:
-        # Initialize CoqInterface
-        coq = CoqInterface(str(proof_file_path))
-        print("✅ CoqInterface object created")
+        # Initialize CoqPytSession
+        coq = CoqPytSession(str(proof_file_path))
+        print("✅ CoqPytSession object created")
         
         # CRUCIAL: Load the file first!
         coq.load()
-        print("✅ CoqInterface loaded successfully")
+        print("✅ CoqPytSession loaded successfully")
         
         # Test all query command functionality
         print("\n🔍 Testing enhanced search() method with all query types:")
@@ -89,10 +92,10 @@ def test_coq_interface_initialization():
         return successful_searches > 0
         
     except Exception as e:
-        print(f"❌ CoqInterface initialization failed: {e}")
+        print(f"❌ CoqPytSession initialization failed: {e}")
         import traceback
         traceback.print_exc()
         return False
 
 if __name__ == "__main__":
-    test_coq_interface_initialization()
+    test_coqpyt_session_initialization()

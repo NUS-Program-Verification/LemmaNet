@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 import os
 import sys
 from pathlib import Path
@@ -8,7 +11,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 import logging
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from agent.context_manager import ContextManager
 from agent.proof_controller import ProofController
 from utils.config import ProofAgentConfig
@@ -17,12 +20,12 @@ from utils.config import ProofAgentConfig
 coq_file = PROJECT_ROOT / "examples" / "main_loop_invariant_2_established_Coq.v"
 config_file = PROJECT_ROOT / "configs" / "default_config.json"
 
-def print_current_goals(coq_interface):
-    """Print current goals from the CoqInterface"""
+def print_current_goals(coqpyt_session):
+    """Print current goals from the CoqPytSession"""
     '''
     print("\n🎯 Current Goals:")
     try:
-        goals_str = coq_interface.get_goal_str()
+        goals_str = coqpyt_session.get_goal_str()
         if goals_str and goals_str != "No current goals":
             print(goals_str)
         else:
@@ -32,12 +35,12 @@ def print_current_goals(coq_interface):
     '''
     pass
 
-def print_steps(coq_interface):
-    """Print proof steps using CoqInterface"""
+def print_steps(coqpyt_session):
+    """Print proof steps using CoqPytSession"""
     print("== Proof Steps ==")
     try:
-        if coq_interface.proof and coq_interface.proof.steps:
-            for i, step in enumerate(coq_interface.proof.steps):
+        if coqpyt_session.proof and coqpyt_session.proof.steps:
+            for i, step in enumerate(coqpyt_session.proof.steps):
                 print(f"{i+1}: {step.text.strip()}")
         else:
             print("No steps available")
@@ -121,8 +124,8 @@ def test_llm_proof_generation_with_controller():
             print(f"   - {lib['name']}: {lib['path']}")
         print(f"⚙️ Auto setup CoqProject: {config.coq.auto_setup_coqproject}")
         
-        # Initialize CoqInterface using configuration
-        coq_interface = CoqInterface(
+        # Initialize CoqPytSession using configuration
+        coqpyt_session = CoqPytSession(
             file_path=str(coq_file),
             workspace=config.coq.workspace or str(coq_file.parent),
             library_paths=config.coq.library_paths,
@@ -132,12 +135,12 @@ def test_llm_proof_generation_with_controller():
         )
         
         try:
-            print("✅ Created CoqInterface with auto-configured libraries")
+            print("✅ Created CoqPytSession with auto-configured libraries")
             
             # Load the cleaned file
-            success = coq_interface.load()
+            success = coqpyt_session.load()
             if not success:
-                print(f"❌ Failed to load cleaned file: {coq_interface.get_last_error()}")
+                print(f"❌ Failed to load cleaned file: {coqpyt_session.get_last_error()}")
                 return False
             
             print("✅ Cleaned file loaded successfully")
@@ -145,7 +148,7 @@ def test_llm_proof_generation_with_controller():
             # Initialize ContextManager
             print("🤖 Initializing LLM ContextManager...")
             context_manager = ContextManager(
-                coq_interface,
+                coqpyt_session,
                 api_key=config.llm.api_key,
                 enable_history_context=getattr(config, "enable_history_context", True)
             )            
@@ -173,7 +176,7 @@ def test_llm_proof_generation_with_controller():
             # Initialize ProofController with updated parameters
             print("🔧 Initializing ProofController with error handling...")
             controller = ProofController(
-                coq_interface=coq_interface,
+                coqpyt_session=coqpyt_session,
                 context_manager=context_manager,
                 max_steps=100,  # Reasonable limit for testing
                 enable_context_search=getattr(config, "enable_context_search", True),
@@ -183,7 +186,7 @@ def test_llm_proof_generation_with_controller():
             print("✅ ProofController initialized successfully")
             
             # Get proof status after loading cleaned file
-            status = coq_interface.get_proof_status()
+            status = coqpyt_session.get_proof_status()
             print(f"📊 Proof status after cleaning: loaded={status.get('has_proof')}, steps={status.get('proof_steps')}")
             
             if not status.get("has_proof", False):
@@ -196,8 +199,8 @@ def test_llm_proof_generation_with_controller():
             print("\n" + "="*60)
             print("🚀 INITIAL STATE (AFTER CLEANING)")
             print("="*60)
-            print_steps(coq_interface)
-            print_current_goals(coq_interface)
+            print_steps(coqpyt_session)
+            print_current_goals(coqpyt_session)
             
             # Extract theorem name from the file
             theorem_name = "main_loop_invariant_2_established"
@@ -257,7 +260,7 @@ def test_llm_proof_generation_with_controller():
                 print(f"   - Query usage: {len(controller.query_commands) / total_commands * 100:.1f}%")
             
             # Check final proof status
-            final_status = coq_interface.get_proof_status()
+            final_status = coqpyt_session.get_proof_status()
             is_complete = is_successful
             
             print(f"\n🎯 Final Proof Status:")
@@ -265,16 +268,16 @@ def test_llm_proof_generation_with_controller():
             print(f"   - Proof steps: {final_status.get('proof_steps', 'unknown')}")
             
             try:
-                is_actually_complete = coq_interface.is_proof_complete()
-                print(f"   - CoqInterface reports complete: {is_actually_complete}")
+                is_actually_complete = coqpyt_session.is_proof_complete()
+                print(f"   - CoqPytSession reports complete: {is_actually_complete}")
                 is_complete = is_successful or is_actually_complete
             except Exception as e:
                 print(f"   - Error checking completion: {e}")
             
             # Show final proof structure
             print(f"\n📋 Final proof structure generated by controller:")
-            print_steps(coq_interface)
-            print_current_goals(coq_interface)
+            print_steps(coqpyt_session)
+            print_current_goals(coqpyt_session)
             
             # Evaluate the error handling effectiveness with enhanced metrics
             if is_successful:
@@ -306,7 +309,7 @@ def test_llm_proof_generation_with_controller():
         
         finally:
             # Always clean up
-            coq_interface.close()
+            coqpyt_session.close()
             
     except Exception as e:
         print(f"❌ ProofController test failed: {e}")

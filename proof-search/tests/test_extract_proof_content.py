@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 #!/usr/bin/env python3
 """
 Simple test script for extract_essential_proof_content function using real file
@@ -10,7 +13,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from agent.context_manager import ContextManager
 from utils.config import ProofAgentConfig
 from tests.test_utils import reset_coq_file_to_admitted, restore_coq_file_from_backup
@@ -73,19 +76,19 @@ def test_extract_with_real_file():
         config = ProofAgentConfig.from_file(str(config_file))
         print(f"✅ Loaded configuration from {config_file}")
         
-        # Create CoqInterface
-        coq_interface = CoqInterface(
+        # Create CoqPytSession
+        coqpyt_session = CoqPytSession(
             file_path=str(coq_file),
             workspace=config.coq.workspace or str(coq_file.parent),
             library_paths=config.coq.library_paths,
             auto_setup_coqproject=config.coq.auto_setup_coqproject,
             timeout=config.coq.timeout
         )
-        coq_interface.load()
+        coqpyt_session.load()
         
         try:
             # Create ContextManager
-            context_manager = ContextManager(coq_interface, api_key=config.llm.api_key)
+            context_manager = ContextManager(coqpyt_session, api_key=config.llm.api_key)
             print("✅ ContextManager created")
             
             # Extract essential content
@@ -157,7 +160,7 @@ def test_extract_with_real_file():
             return all_passed
         
         finally:
-            coq_interface.close()
+            coqpyt_session.close()
         
     except Exception as e:
         print(f"❌ Test failed with exception: {e}")

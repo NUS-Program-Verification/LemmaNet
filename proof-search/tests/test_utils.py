@@ -1,15 +1,17 @@
+import re
 import shutil
 from pathlib import Path
-from typing import Optional
 
 # Project root for tests
 PROJECT_ROOT = Path(__file__).parent.parent
+_PROOF_START = re.compile(r"(?<![\w'])Proof\.")
+_PROOF_END = re.compile(r"(?<![\w'])(?:Qed|Admitted|Defined)\.")
 
 
 def reset_coq_file_to_admitted(file_path: Path, backup: bool = True) -> bool:
     """
     Reset a Coq file so its first proof ends with Admitted. instead of Qed.
-    This makes it an "unproven" proof that coqpyt and CoqInterface can work with.
+    This makes it an "unproven" proof that the Rocq backend can work with.
     
     Args:
         file_path: Path to the .v file
@@ -22,49 +24,26 @@ def reset_coq_file_to_admitted(file_path: Path, backup: bool = True) -> bool:
     
     if not file_path.exists():
         return False
-    
-    # Create backup if requested
-    if backup:
-        backup_path = file_path.with_suffix('.v.backup')
-        shutil.copy2(file_path, backup_path)
-    
-    with open(file_path, 'r') as f:
-        content = f.read()
-    
-    # Find the first proof block and reset it to just Proof. Admitted.
-    lines = content.split('\n')
-    clean_lines = []
-    in_proof = False
-    proof_found = False
-    
-    for line in lines:
-        stripped = line.strip()
-        
-        # Start of proof
-        if stripped.startswith('Proof.') and not proof_found:
-            clean_lines.append(line)
-            clean_lines.append('Admitted.')  # Add Admitted. right after Proof.
-            in_proof = True
-            proof_found = True
-            continue
-        
-        # End of proof - skip everything until we see Qed. or Admitted.
-        if in_proof:
-            if stripped in ('Qed.', 'Admitted.', 'Defined.'):
-                in_proof = False
-            # Skip all lines inside the proof
-            continue
-        
-        clean_lines.append(line)
-    
-    if not proof_found:
+
+    content = file_path.read_text(encoding="utf-8")
+    proof_start = _PROOF_START.search(content)
+    if proof_start is None:
         return False
-    
-    # Write clean content back
-    clean_content = '\n'.join(clean_lines)
-    with open(file_path, 'w') as f:
-        f.write(clean_content)
-    
+
+    proof_end = _PROOF_END.search(content, proof_start.end())
+    if proof_end is None:
+        return False
+
+    if backup:
+        backup_path = file_path.with_suffix(".v.backup")
+        shutil.copy2(file_path, backup_path)
+
+    clean_content = (
+        content[:proof_start.start()]
+        + "Proof.\nAdmitted."
+        + content[proof_end.end():]
+    )
+    file_path.write_text(clean_content, encoding="utf-8")
     return True
 
 
@@ -91,4 +70,3 @@ def restore_coq_file_from_backup(file_path: Path) -> bool:
 def get_example_file() -> Path:
     """Get path to the standard example.v test file."""
     return PROJECT_ROOT / "examples" / "example.v"
-

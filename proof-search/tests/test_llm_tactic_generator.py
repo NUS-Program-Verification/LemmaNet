@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 import os
 import sys
 from pathlib import Path
@@ -6,7 +9,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from agent.context_manager import ContextManager
 from utils.config import ProofAgentConfig
 from utils.coq_utils import find_transitive_dependencies
@@ -23,12 +26,12 @@ def test_context_manager_initialization(config):
         print(f"Error: Example file not found at {coq_file}")
         return False
     
-    # Create a CoqInterface instance first
-    coq = CoqInterface(str(coq_file))
+    # Create a CoqPytSession instance first
+    coq = CoqPytSession(str(coq_file))
     coq.load()
     
     try:
-        # Instantiate ContextManager with the required coq_interface argument
+        # Instantiate ContextManager with the required coqpyt_session argument
         cm = ContextManager(coq, api_key=config.llm.api_key)
 
         # Check that the ContextManager has the expected attributes
@@ -70,7 +73,7 @@ def test_context_manager_with_proof(config):
         print(f"Error: Example file not found at {coq_file}")
         return False
     
-    coq = CoqInterface(str(coq_file))
+    coq = CoqPytSession(str(coq_file))
     coq.load()
     
     try:
@@ -130,7 +133,7 @@ def test_extract_essential_content(config):
         print(f"Error: Example file not found at {coq_file}")
         return False
     
-    coq = CoqInterface(str(coq_file))
+    coq = CoqPytSession(str(coq_file))
     coq.load()
     
     try:

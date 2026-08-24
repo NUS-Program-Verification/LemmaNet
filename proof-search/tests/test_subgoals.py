@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 import os
 import sys
 from pathlib import Path
@@ -6,7 +9,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from utils.config import ProofAgentConfig
 
 # --- CONFIGURATION ---
@@ -22,8 +25,8 @@ def test_intros_tactic():
         config = ProofAgentConfig.from_file(str(config_file))
         print(f"✅ Loaded configuration from {config_file}")
         
-        # Initialize CoqInterface using configuration
-        coq_interface = CoqInterface(
+        # Initialize CoqPytSession using configuration
+        coqpyt_session = CoqPytSession(
             file_path=str(coq_file),
             workspace=config.coq.workspace or str(coq_file.parent),
             library_paths=config.coq.library_paths,
@@ -33,18 +36,18 @@ def test_intros_tactic():
         )
         
         try:
-            print("✅ Created CoqInterface")
+            print("✅ Created CoqPytSession")
             
             # Load the file
-            success = coq_interface.load()
+            success = coqpyt_session.load()
             if not success:
-                print(f"❌ Failed to load file: {coq_interface.get_last_error()}")
+                print(f"❌ Failed to load file: {coqpyt_session.get_last_error()}")
                 return False
             
             print("✅ File loaded successfully")
 
             # Get proof status
-            status = coq_interface.get_proof_status()
+            status = coqpyt_session.get_proof_status()
             print(f"\n📊 Proof status: loaded={status.get('has_proof')}, steps={status.get('proof_steps')}")
             
             if not status.get("has_proof", False):
@@ -53,18 +56,18 @@ def test_intros_tactic():
             
             # Clear existing proof steps to start fresh
             print("\n🔄 Clearing existing proof steps...")
-            if not coq_interface.clear_unproven_proof_steps():
+            if not coqpyt_session.clear_unproven_proof_steps():
                 print("❌ Failed to clear proof steps")
                 return False
             
             print("✅ Proof steps cleared")
             
             # Verify the proof is clean - should only have "Proof." step
-            if coq_interface.proof and coq_interface.proof.steps:
-                step_count = len(coq_interface.proof.steps)
+            if coqpyt_session.proof and coqpyt_session.proof.steps:
+                step_count = len(coqpyt_session.proof.steps)
                 print(f"📊 Proof steps after clearing: {step_count}")
                 if step_count == 1:
-                    first_step = coq_interface.proof.steps[0].text.strip()
+                    first_step = coqpyt_session.proof.steps[0].text.strip()
                     print(f"   First step: '{first_step}'")
                     if first_step == "Proof.":
                         print("✅ Proof is clean - only contains 'Proof.'")
@@ -72,7 +75,7 @@ def test_intros_tactic():
                         print(f"⚠️  Warning: First step is not 'Proof.': '{first_step}'")
                 else:
                     print(f"⚠️  Warning: Expected 1 step (Proof.), but found {step_count} steps")
-                    for i, step in enumerate(coq_interface.proof.steps):
+                    for i, step in enumerate(coqpyt_session.proof.steps):
                         print(f"   Step {i+1}: {step.text.strip()}")
             else:
                 print("⚠️  Warning: No proof steps found after clearing")
@@ -82,9 +85,9 @@ def test_intros_tactic():
             print("📊 STATE BEFORE APPLYING intros.")
             print("="*80)
             
-            subgoals_before = coq_interface.get_subgoals()
-            goals_before = coq_interface.get_goal_str()
-            hypotheses_before = coq_interface.get_hypothesis()
+            subgoals_before = coqpyt_session.get_subgoals()
+            goals_before = coqpyt_session.get_goal_str()
+            hypotheses_before = coqpyt_session.get_hypothesis()
             
             print(f"\n🎯 Goals (raw string):")
             print(goals_before)
@@ -111,9 +114,9 @@ def test_intros_tactic():
             print("⚡ APPLYING TACTIC: intros.")
             print("="*80)
             
-            success = coq_interface.apply_tactic("intros.")
+            success = coqpyt_session.apply_tactic("intros.")
             if not success:
-                error = coq_interface.get_last_error()
+                error = coqpyt_session.get_last_error()
                 print(f"❌ Failed to apply intros.: {error}")
                 return False
             
@@ -124,9 +127,9 @@ def test_intros_tactic():
             print("📊 STATE AFTER APPLYING intros.")
             print("="*80)
             
-            subgoals_after = coq_interface.get_subgoals()
-            goals_after = coq_interface.get_goal_str()
-            hypotheses_after = coq_interface.get_hypothesis()
+            subgoals_after = coqpyt_session.get_subgoals()
+            goals_after = coqpyt_session.get_goal_str()
+            hypotheses_after = coqpyt_session.get_hypothesis()
             
             print(f"\n🎯 Goals (raw string):")
             print(goals_after)
@@ -219,7 +222,7 @@ def test_intros_tactic():
         
         finally:
             # Always clean up
-            coq_interface.close()
+            coqpyt_session.close()
             
     except Exception as e:
         print(f"❌ Testing failed: {e}")

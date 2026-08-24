@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 import sys
 from pathlib import Path
 
@@ -5,7 +8,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from utils.config import ProofAgentConfig
 from tests.test_utils import reset_coq_file_to_admitted, restore_coq_file_from_backup
 
@@ -13,11 +16,11 @@ from tests.test_utils import reset_coq_file_to_admitted, restore_coq_file_from_b
 coq_file = PROJECT_ROOT / "examples" / "main_loop_invariant_2_established_Coq.v"
 config_file = PROJECT_ROOT / "configs" / "default_config.json"
 
-def print_current_goals(coq_interface):
-    """Print current goals from the CoqInterface"""
+def print_current_goals(coqpyt_session):
+    """Print current goals from the CoqPytSession"""
     print("\n🎯 Current Goals:")
     try:
-        goals_str = coq_interface.get_goal_str()
+        goals_str = coqpyt_session.get_goal_str()
         if goals_str and goals_str != "No current goals":
             print(goals_str)
         else:
@@ -25,11 +28,11 @@ def print_current_goals(coq_interface):
     except Exception as e:
         print(f"(Error getting goals: {e})")
 
-def print_current_hypotheses(coq_interface):
-    """Print current hypotheses from the CoqInterface"""
+def print_current_hypotheses(coqpyt_session):
+    """Print current hypotheses from the CoqPytSession"""
     print("\n🔍 Current Hypotheses:")
     try:
-        hypotheses_str = coq_interface.get_hypothesis()
+        hypotheses_str = coqpyt_session.get_hypothesis()
         if hypotheses_str and hypotheses_str.strip():
             print(hypotheses_str)
         else:
@@ -37,24 +40,24 @@ def print_current_hypotheses(coq_interface):
     except Exception as e:
         print(f"(Error getting hypotheses: {e})")
 
-def print_current_proof_state(coq_interface):
+def print_current_proof_state(coqpyt_session):
     """Print complete current proof state (goals + hypotheses)"""
     print("\n" + "🔍 CURRENT PROOF STATE".center(50, "="))
     
     # Print hypotheses first (they're the context)
-    print_current_hypotheses(coq_interface)
+    print_current_hypotheses(coqpyt_session)
     
     # Then print goals (what we're trying to prove)
-    print_current_goals(coq_interface)
+    print_current_goals(coqpyt_session)
     
     print("=" * 50)
 
-def print_steps(coq_interface):
-    """Print proof steps using CoqInterface"""
+def print_steps(coqpyt_session):
+    """Print proof steps using CoqPytSession"""
     print("== Proof Steps ==")
     try:
-        if coq_interface.proof and coq_interface.proof.steps:
-            for i, step in enumerate(coq_interface.proof.steps):
+        if coqpyt_session.proof and coqpyt_session.proof.steps:
+            for i, step in enumerate(coqpyt_session.proof.steps):
                 print(f"{i+1}: {step.text.strip()}")
         else:
             print("No steps available")
@@ -91,8 +94,8 @@ def test_proof_with_correct_tactics():
         print(f"✅ Loaded configuration from {config_file}")
         print(f"📚 Library paths configured: {len(config.coq.library_paths)}")
         
-        # Initialize CoqInterface using configuration (agent will auto-create _CoqProject)
-        coq_interface = CoqInterface(
+        # Initialize CoqPytSession using configuration (agent will auto-create _CoqProject)
+        coqpyt_session = CoqPytSession(
             file_path=str(coq_file),
             workspace=config.coq.workspace or str(coq_file.parent),
             library_paths=config.coq.library_paths,
@@ -102,18 +105,18 @@ def test_proof_with_correct_tactics():
         )
         
         try:
-            print("✅ Created CoqInterface with auto-configured libraries")
+            print("✅ Created CoqPytSession with auto-configured libraries")
             
             # Load the cleaned file using agent API
-            success = coq_interface.load()
+            success = coqpyt_session.load()
             if not success:
-                print(f"❌ Failed to load cleaned file: {coq_interface.get_last_error()}")
+                print(f"❌ Failed to load cleaned file: {coqpyt_session.get_last_error()}")
                 return False
             
             print("✅ Cleaned file loaded successfully")
             
             # Get proof status using agent API after loading cleaned file
-            status = coq_interface.get_proof_status()
+            status = coqpyt_session.get_proof_status()
             print(f"📊 Proof status after cleaning: loaded={status.get('has_proof')}, steps={status.get('proof_steps')}")
             
             if not status.get("has_proof", False):
@@ -126,8 +129,8 @@ def test_proof_with_correct_tactics():
             print("\n" + "="*60)
             print("🚀 INITIAL STATE (AFTER CLEANING)")
             print("="*60)
-            print_steps(coq_interface)
-            print_current_proof_state(coq_interface)  # Show both goals and hypotheses
+            print_steps(coqpyt_session)
+            print_current_proof_state(coqpyt_session)  # Show both goals and hypotheses
             
             # Correct tactics based on the provided sequence - KEEPING YOUR EXACT FORMAT
             tactics = [
@@ -154,22 +157,22 @@ def test_proof_with_correct_tactics():
                 print(f"📝 STEP {i}/{len(tactics)}: {tactic.strip()}")
                 print('='*60)
                 
-                # Apply tactic using CoqInterface API
-                success = coq_interface.apply_tactic(tactic)
+                # Apply tactic using CoqPytSession API
+                success = coqpyt_session.apply_tactic(tactic)
                 
                 if success:
                     successful_steps += 1
                     print("✅ Tactic applied successfully")
                     
                     # Show current proof steps
-                    print_steps(coq_interface)
+                    print_steps(coqpyt_session)
                     
                     # Show COMPLETE proof state (hypotheses + goals) after tactic
-                    print_current_proof_state(coq_interface)
+                    print_current_proof_state(coqpyt_session)
                     
                     # Check if proof is complete using agent API
                     try:
-                        goals_str = coq_interface.get_goal_str()
+                        goals_str = coqpyt_session.get_goal_str()
                         if goals_str == "No current goals" or not goals_str.strip():
                             if "Qed" in tactic:
                                 print("🎉 PROOF COMPLETED WITH QED!")
@@ -181,21 +184,21 @@ def test_proof_with_correct_tactics():
                 
                 else:
                     failed_steps += 1
-                    error_msg = coq_interface.get_last_error()
+                    error_msg = coqpyt_session.get_last_error()
                     print(f"❌ TACTIC FAILED: {tactic.strip()}")
                     print(f"   Error: {error_msg}")
                     
                     # Show current state for debugging using agent APIs
                     print("🔍 Proof state when tactic failed:")
-                    print_steps(coq_interface)
-                    print_current_proof_state(coq_interface)  # Show both for debugging
+                    print_steps(coqpyt_session)
+                    print_current_proof_state(coqpyt_session)  # Show both for debugging
                     
                     # Continue to try remaining tactics
                     continue
         
         finally:
             # Always clean up
-            coq_interface.close()
+            coqpyt_session.close()
             
     except Exception as e:
         print(f"❌ Proof testing failed: {e}")

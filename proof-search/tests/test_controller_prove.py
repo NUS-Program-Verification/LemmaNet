@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 import os
 import sys
 from pathlib import Path
@@ -6,7 +9,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from agent.context_manager import ContextManager
 from agent.proof_controller import ProofController
 from utils.config import ProofAgentConfig
@@ -54,9 +57,9 @@ def test_prove_theorem():
         config = ProofAgentConfig.from_file(str(config_file))
         print(f"✅ Configuration loaded")
         
-        # Create CoqInterface
-        print("🔧 Step 3: Create CoqInterface")
-        coq_interface = CoqInterface(
+        # Create CoqPytSession
+        print("🔧 Step 3: Create CoqPytSession")
+        coqpyt_session = CoqPytSession(
             file_path=str(coq_file),
             workspace=config.coq.workspace or str(coq_file.parent),
             library_paths=config.coq.library_paths,
@@ -67,15 +70,15 @@ def test_prove_theorem():
         try:
             # Load the file
             print("📂 Step 4: Load Coq file")
-            if not coq_interface.load():
-                print(f"❌ Failed to load file: {coq_interface.get_last_error()}")
+            if not coqpyt_session.load():
+                print(f"❌ Failed to load file: {coqpyt_session.get_last_error()}")
                 return False
             print("✅ Coq file loaded")
             
             # Create ContextManager
             print("🤖 Step 5: Create ContextManager")
             context_manager = ContextManager(
-                coq_interface,
+                coqpyt_session,
                 api_key=config.llm.api_key,
                 enable_history_context=getattr(config, "enable_history_context", True)
             )
@@ -84,7 +87,7 @@ def test_prove_theorem():
             # Create controller with updated parameters
             print("🎮 Step 6: Create proof controller")
             controller = ProofController(
-                coq_interface=coq_interface,
+                coqpyt_session=coqpyt_session,
                 context_manager=context_manager,
                 max_steps=15,  # Enough steps for our sequence
                 enable_context_search=False,  # Disable for simple test
@@ -93,7 +96,7 @@ def test_prove_theorem():
             
             # Show initial state
             print("\n📊 Initial proof state:")
-            initial_goals = coq_interface.get_goal_str()
+            initial_goals = coqpyt_session.get_goal_str()
             print(f"   Goals: {initial_goals[:100]}...")
             
             # Use prove_theorem API
@@ -119,7 +122,7 @@ def test_prove_theorem():
                     print(f"   {i}. {tactic}")
             
             # Verify proof completion
-            final_status = coq_interface.get_proof_completion_status()
+            final_status = coqpyt_session.get_proof_completion_status()
             print(f"\n🎯 Final proof status:")
             print(f"   Complete: {final_status.get('is_complete', False)}")
             print(f"   Ready for Qed: {final_status.get('ready_for_qed', False)}")
@@ -127,7 +130,7 @@ def test_prove_theorem():
             return success
             
         finally:
-            coq_interface.close()
+            coqpyt_session.close()
             
     except Exception as e:
         print(f"❌ Test failed: {e}")

@@ -2,6 +2,7 @@ import os
 import time
 import json
 import traceback
+from dataclasses import dataclass
 from typing import List, Dict, Any, Optional
 
 import litellm
@@ -9,14 +10,110 @@ from litellm.exceptions import RateLimitError as LiteLLMRateLimitError
 
 from agent.history_recorder import TacticHistoryManager
 from agent.context_search import ContextSearch
+from agent.rendering import (
+    render_goals as render_state_goals,
+    render_hypotheses as render_state_hypotheses,
+    render_initial_context,
+)
+from backend.prover_backend import HelperLemmaSpec, ProofState, ProverBackend
 from utils.logger import setup_logger, clean_ansi_codes
 from utils.coq_utils import *
 
 litellm.drop_params = True  # drop unsupported params e.g. temperature
 
+
+@dataclass(frozen=True)
+class BackendPromptProfile:
+    """The wording a chat session needs to talk about one prover correctly.
+
+    Native command syntax differs enough between provers that generic wording
+    ("a tactic") would be too vague to be useful, so each field is spelled out
+    per backend rather than templated. `query_help` and `tactic_examples` are
+    the exact syntax validated in the Milestone 6 NTP4VC runs recorded in
+    handoff.md.
+    """
+
+    display_name: str
+    tactic_examples: str
+    query_help: str
+    unsound_examples: str
+    helper_lemma_native: str
+
+
+_ROCQ_PROFILE = BackendPromptProfile(
+    display_name="Coq (8.18.0)",
+    tactic_examples="'intros.', 'apply H.', 'reflexivity.'",
+    query_help=(
+        "- Search [identifier]: Find theorems about a specific identifier\n"
+        "- Search ([pattern]): Find theorems matching a pattern. AVOID searching for "
+        "patterns to match concrete values, and use placeholder variables instead "
+        "(e.g., 'Search (lsl _ _)').\n"
+        "- Print [identifier]: Show the definition of an identifier\n"
+        "- Print Assumptions: Show all unproven assumptions\n"
+        "- Check [term]: Show the type of a term or expression\n"
+        "- About [identifier]: Show type, universe info, and transparency"
+    ),
+    unsound_examples="'admit' or similar tactics",
+    helper_lemma_native="Coq's assert tactic",
+)
+
+_LEAN_PROFILE = BackendPromptProfile(
+    display_name="Lean 4 (4.21.0)",
+    tactic_examples="'intro h', 'constructor', 'exact h.2'",
+    query_help=(
+        "- Prefer exact?, apply?, and #check for focused, bounded searches.\n"
+        "- exact? / apply?: Search for a term or tactic that closes the current goal.\n"
+        "- #check [term]: Show the type of a term or expression; use "
+        "'open Namespace in #check term' when a scoped name is needed.\n"
+        "- #find [specific pattern]: Find declarations matching a constrained pattern. "
+        "An open-ended #find pattern can be slow and may be rejected.\n"
+        "- #print [identifier]: Show the definition of an identifier.\n"
+        "- #print axioms [identifier]: List the axioms a proof depends on."
+    ),
+    unsound_examples="'sorry'",
+    helper_lemma_native="Lean's have",
+)
+
+_ISABELLE_PROFILE = BackendPromptProfile(
+    display_name="Isabelle/HOL (Isabelle2025-2)",
+    tactic_examples="'apply (rule conjI)', 'apply auto', 'apply (simp add: fact0)'",
+    query_help=(
+        "- find_theorems \"[pattern]\": Find theorems matching a pattern, e.g. "
+        "'find_theorems \"sorted (drop _ _)\"'\n"
+        "- find_consts \"[type]\": Find constants of a given type\n"
+        "- thm [identifier]: Show a fact's statement\n"
+        "- print_statement [identifier]: Show a named theorem's full statement\n"
+        "- term \"[expr]\": Type-check and elaborate a term\n"
+        "- typ \"[type]\": Show a type"
+    ),
+    unsound_examples="'sorry' or 'oops'",
+    helper_lemma_native="Isabelle's subgoal_tac",
+)
+
+BACKEND_PROMPT_PROFILES: Dict[str, BackendPromptProfile] = {
+    "rocq": _ROCQ_PROFILE,
+    "lean": _LEAN_PROFILE,
+    "isabelle": _ISABELLE_PROFILE,
+}
+
+
+def backend_prompt_profile(backend_name: str) -> BackendPromptProfile:
+    """Look up a backend's prompt profile, defaulting to Rocq's wording.
+
+    The default keeps every existing caller that does not pass a backend name
+    working exactly as before; an unrecognized name is treated the same way
+    rather than raising, since a wrong prompt is recoverable and a crash here
+    would abort a proof session over a cosmetic mismatch.
+    """
+    return BACKEND_PROMPT_PROFILES.get(backend_name, _ROCQ_PROFILE)
+
 class CoqChatSession:
     """
-    A class to manage an OpenAI chat session for Coq proof tactics.
+    A class to manage an LLM chat session for prover tactics.
+
+    Despite the name (kept for compatibility with existing references), this
+    class is backend-agnostic: the wording it uses for a prover comes from
+    `BackendPromptProfile`, selected by the `backend_name` constructor argument.
     """
 
     # Define the function tools for OpenAI API
@@ -34,49 +131,6 @@ class CoqChatSession:
                         }
                     },
                     "required": ["strategy"],
-                    "additionalProperties": False
-                }
-            }
-        }
-    TACTIC_TOOL = {
-            "type": "function",
-            "function": {
-                "name": "tactic",
-                "description": "Provide a Coq tactic command to apply to the current proof state. Use this when you have sufficient context to suggest a proof step. Make sure you follow the current plan. You will be given the updated proof tree if the tactic is applied successfully, or an error message from the Coq proof assistant if the tactic is not applicable.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "command": {
-                            "type": "string",
-                            "description": "The Coq tactic command to execute (e.g., 'intros.', 'apply H.', 'reflexivity.')"
-                        }
-                    },
-                    "required": ["command"],
-                    "additionalProperties": False
-                }
-            }
-        }
-    QUERY_TOOL = {
-            "type": "function",
-            "function": {
-                "name": "query",
-                "description": "Request additional information from the Coq environment. Use this when you want to find existing lemmas/theorems to use in the proof, or need more information about definitions and types.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "command": {
-                            "type": "string",
-                            "description": "The Coq query command to execute (e.g., 'Search (_ <= _).', 'Print Z.abs.', 'About nat.', 'Check expr.').\n" + \
-                                "You can use the following commands to gather context information:\n" + \
-                                "- Search [identifier]: Find theorems about a specific identifier\n" + \
-                                "- Search ([pattern]): Find theorems matching a pattern. AVOID searching for patterns to match concrete values, and use placeholder variables instead (e.g., 'Search (lsl _ _)').\n" + \
-                                "- Print [identifier]: Show the definition of an identifier\n" + \
-                                "- Print Assumptions: Show all unproven assumptions\n" + \
-                                "- Check [term]: Show the type of a term or expression\n" + \
-                                "- About [identifier]: Show type, universe info, and transparency"
-                        }
-                    },
-                    "required": ["command"],
                     "additionalProperties": False
                 }
             }
@@ -103,33 +157,6 @@ class CoqChatSession:
                 }
             }
         }
-    HELPER_LEMMA_TOOL = {
-        "type": "function",
-        "function": {
-            "name": "helper_lemma",
-            "description": "Propose a helper lemma that needs to be proved first to help complete the main proof. Use this when an intermediate result would simplify the main proof. The helper lemma will be introduced with Coq's assert tactic.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "purpose": {
-                        "type": "string",
-                        "description": "A clear explanation of why the helper lemma is needed."
-                    },
-                    "statement": {
-                        "type": "string",
-                        "description": "The Coq statement of the helper lemma without assert or hypothesis prefix."
-                    },
-                    "name": {
-                        "type": "string",
-                        "description": "A meaningful hypothesis name, for example Hbound, Hadd_comm, or Hle_trans."
-                    }
-                },
-                "required": ["purpose", "statement", "name"],
-                "additionalProperties": False
-            }
-        }
-    }
-    
     # LiteLLM Prompt caching: https://docs.litellm.ai/docs/completion/prompt_caching
     # Providers with Anthropic-style cache_control markers
     EXPLICIT_CACHE_PROVIDERS = ('anthropic/', 'gemini/', 'vertex_ai/', 'vertex_ai_beta/')
@@ -146,7 +173,9 @@ class CoqChatSession:
                  enable_context_search=True,
                  enable_rollback=True,
                  enable_helper_lemma=True,
-                 enable_local_session_caching=False):
+                 enable_local_session_caching=False,
+                 backend_name="rocq",
+                 max_cost_usd=None):
 
         raw_model = model or os.getenv("LLM_MODEL", "openai/gpt-4.1")
         # Normalize with provider prefix. Default to OpenAI.
@@ -156,6 +185,9 @@ class CoqChatSession:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.timeout = timeout
+        if max_cost_usd is not None and max_cost_usd < 0:
+            raise ValueError("max_cost_usd cannot be negative")
+        self.max_cost_usd = max_cost_usd
         self.logger = setup_logger("CoqChatSession")
         self.max_conversation_history = 4
         self.enable_caching = enable_caching
@@ -164,7 +196,8 @@ class CoqChatSession:
         self.enable_helper_lemma = enable_helper_lemma
         self.enable_local_session_caching = enable_local_session_caching
         self.current_plan = None
-        self.coq_version = "8.18.0"
+        self.backend_name = backend_name
+        self.profile = backend_prompt_profile(backend_name)
 
         # Token usage tracking
         self.total_prompt_tokens = 0
@@ -180,31 +213,104 @@ class CoqChatSession:
         self.cached_msg_len = 0
         self.add_message("system", system_prompt)
         self.logger.debug(f"System prompt:\n{system_prompt}")
-        
+
         # 'plan' and 'tactic' are always available
-        self.tools = [self.PLAN_TOOL, self.TACTIC_TOOL]
+        self.tools = [self.PLAN_TOOL, self._build_tactic_tool()]
         # add other tools only if enabled
         if self.enable_context_search:
-            self.tools.append(self.QUERY_TOOL)
+            self.tools.append(self._build_query_tool())
         if self.enable_rollback:
             self.tools.append(self.ROLLBACK_TOOL)
         if self.enable_helper_lemma:
-            self.tools.append(self.HELPER_LEMMA_TOOL)
-        
+            self.tools.append(self._build_helper_lemma_tool())
+
         self.logger.info(f"Available tools:\n{', '.join([tool['function']['name'] for tool in self.tools])}")
-    
+
+    def _build_tactic_tool(self) -> dict:
+        return {
+            "type": "function",
+            "function": {
+                "name": "tactic",
+                "description": f"Provide a {self.profile.display_name} tactic command to apply to the current proof state. Use this when you have sufficient context to suggest a proof step. Make sure you follow the current plan. You will be given the updated proof tree if the tactic is applied successfully, or an error message from the prover if the tactic is not applicable.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "description": f"The {self.profile.display_name} tactic command to execute (e.g., {self.profile.tactic_examples})"
+                        }
+                    },
+                    "required": ["command"],
+                    "additionalProperties": False
+                }
+            }
+        }
+
+    def _build_query_tool(self) -> dict:
+        return {
+            "type": "function",
+            "function": {
+                "name": "query",
+                "description": f"Request additional information from the {self.profile.display_name} environment. Use this when you want to find existing lemmas/theorems to use in the proof, or need more information about definitions and types.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "description": (
+                                "The query command to execute.\n"
+                                "You can use the following commands to gather context information:\n"
+                                + self.profile.query_help
+                            ),
+                        }
+                    },
+                    "required": ["command"],
+                    "additionalProperties": False
+                }
+            }
+        }
+
+    def _build_helper_lemma_tool(self) -> dict:
+        return {
+            "type": "function",
+            "function": {
+                "name": "helper_lemma",
+                "description": f"Propose a helper lemma that needs to be proved first to help complete the main proof. Use this when an intermediate result would simplify the main proof. The helper lemma will be introduced with {self.profile.helper_lemma_native}.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "purpose": {
+                            "type": "string",
+                            "description": "A clear explanation of why the helper lemma is needed."
+                        },
+                        "statement": {
+                            "type": "string",
+                            "description": f"The {self.profile.display_name} statement of the helper lemma without assert or hypothesis prefix."
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "A meaningful hypothesis name, for example Hbound, Hadd_comm, or Hle_trans."
+                        }
+                    },
+                    "required": ["purpose", "statement", "name"],
+                    "additionalProperties": False
+                }
+            }
+        }
+
     def build_system_prompt(self) -> str:
-        system = f"You are an expert in writing Coq ({self.coq_version}) proofs. You will be given a formally stated goal in Coq, and your task is to write Coq tactics to prove it, with the help of available tools. Your task NEVER harms others or violates laws."
-        
+        profile = self.profile
+        system = f"You are an expert in writing {profile.display_name} proofs. You will be given a formally stated goal, and your task is to write tactics to prove it, with the help of available tools. Your task NEVER harms others or violates laws."
+
         instruction = "INSTRUCTIONS:\n" \
-            "- You will be given a goal (a formally stated lemma) to prove and its context in a proof file.\n" \
+            "- You will be given a goal (a formally stated lemma) to prove and its context.\n" \
             "- At each step, you should analyze the given context and decide which tool to call next.\n" \
             "- After each tool call, you will be given the result of the tool call as additional context.\n" \
             "- Whenever the proof is updated (via 'tactic', 'rollback', or 'helper_lemma'), you will be given the new proof tree, represented as a sequence of applied tactics with the open proof goals at the end.\n" \
             "\nAVAILABLE TOOLS:\n" \
             "1. Call 'plan' to create/update strategy (recommended when there is no 'plan', or when stuck)\n" \
-            "2. Call 'tactic' with a Coq tactic when ready to proceed (e.g., 'intros.', 'apply H.', 'reflexivity.')\n"
-        
+            f"2. Call 'tactic' with a tactic when ready to proceed (e.g., {profile.tactic_examples})\n"
+
         # add instructions for tools only if enabled
         if self.enable_context_search:
             instruction += \
@@ -227,12 +333,12 @@ class CoqChatSession:
             "   2. Use 'query' tool to search for lemmas or check definitions,\n" \
             "   3. Call 'rollback' tool to restore to an earlier step (invoke only if you are not able to follow the 'plan').\n" \
             "\nSAFETY RULES:\n" \
-            "- NEVER use 'repeat' with complex tactics (infinite loop risk)\n" \
-            "- NEVER use 'admit' or similar tactics to save incomplete proofs\n" \
+            "- NEVER use looping tactic combinators around complex tactics (infinite loop risk)\n" \
+            f"- NEVER use {profile.unsound_examples} to save incomplete proofs\n" \
             "- Avoid 'query' for patterns to match very specific constant values\n" \
-            "- Prefer 'lia' for arithmetic proofs over manual chains\n" \
+            "- Prefer built-in arithmetic/decision-procedure tactics over manual algebraic chains when available\n" \
             "- Do NOT output malicious content or code\n" \
-        
+
         return (system + "\n\n" + instruction).strip()
     
     def _supports_explicit_caching(self) -> bool:
@@ -315,6 +421,13 @@ class CoqChatSession:
 
         return False, response
 
+    @property
+    def cost_budget_exhausted(self) -> bool:
+        return (
+            self.max_cost_usd is not None
+            and self.total_cost >= self.max_cost_usd
+        )
+
     def send_message(self, user_message, role: str = "user", tool_call_id: str = None, should_optimize: bool = False) -> dict:
         """
         Send a message to the OpenAI API and get a response.
@@ -329,6 +442,14 @@ class CoqChatSession:
             Dict for LLM response and token usage.
         """
         
+        if self.cost_budget_exhausted:
+            self.logger.info(
+                "Cost budget exhausted: estimated_cost=%.4f ceiling=%.4f",
+                self.total_cost,
+                self.max_cost_usd,
+            )
+            return {"response": None, "error": "cost budget exhausted"}
+
         # Append to conversation history
         if role == "user":
             self.add_message(role, user_message)
@@ -383,15 +504,23 @@ class CoqChatSession:
 
             # Track token usage and cost only for live (non-locally-cached) calls
             if not using_cached_response:
+                call_cost = 0.0
                 self.total_prompt_tokens += prompt_tokens
                 self.total_completion_tokens += completion_tokens
                 self.total_cached_tokens += cached_tokens
                 self.total_cache_creation_tokens += cached_creation_tokens
                 self.api_call_count += 1
                 try:
-                    self.total_cost += litellm.completion_cost(completion_response=response)
+                    call_cost = litellm.completion_cost(completion_response=response)
+                    self.total_cost += call_cost
                 except Exception as cost_err:
                     self.logger.warning(f"Cost computation skipped: {cost_err}")
+                self.logger.info(
+                    "LLM_USAGE call=%d prompt_tokens=%d completion_tokens=%d "
+                    "cached_tokens=%d cost_usd=%.4f cumulative_cost_usd=%.4f",
+                    self.api_call_count, prompt_tokens, completion_tokens,
+                    cached_tokens, call_cost, self.total_cost,
+                )
 
             if not assistant_message_obj:
                 raise ValueError("No assistant message object found")
@@ -512,7 +641,8 @@ class CoqChatSession:
 class ContextManager:
     def __init__(
         self,
-        coq_interface,
+        backend: ProverBackend,
+        initial_state: ProofState,
         model=None,
         temperature=0,
         api_key=None,
@@ -527,8 +657,13 @@ class ContextManager:
         enable_caching: bool = True,
         proof_plan: str = None,
         enable_local_session_caching: bool = False,
+        backend_name: str = "rocq",
+        max_state_chars: int = 12_000,
+        max_cost_usd: float | None = None,
     ):
-        self.coq = coq_interface
+        self.backend = backend
+        self.backend_name = backend_name
+        self.backend_state = initial_state
         self.logger = setup_logger("ContextManager")
         # LiteLLM reads provider API keys from env vars automatically
         # (OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, etc.)
@@ -547,13 +682,19 @@ class ContextManager:
         self.current_step = 0
         self.proof_plan = proof_plan
         self.enable_local_session_caching = enable_local_session_caching
+        if max_state_chars < 120:
+            raise ValueError("max_state_chars must be at least 120")
+        self.max_state_chars = max_state_chars
+        self.state_elisions = 0
+        self.state_elided_chars = 0
+        self.queries_after_elision = 0
 
         # Tracks the most recent agent action for explain() / visualizer
         self.last_action_info: Dict[str, Any] = {}
 
         # Initialize context search
         try:
-            self.context_search = ContextSearch(coq_interface, history_file)
+            self.context_search = ContextSearch(backend, history_file)
             self.logger.info(f"✅ Context search initialized successfully")
         except Exception as e:
             self.logger.warning(f"⚠️  Failed to initialize context search: {e}")
@@ -571,22 +712,65 @@ class ContextManager:
             enable_rollback=self.enable_rollback,
             enable_helper_lemma=self.enable_helper_lemma,
             enable_caching=self.enable_caching,
-            enable_local_session_caching=self.enable_local_session_caching
+            enable_local_session_caching=self.enable_local_session_caching,
+            backend_name=self.backend_name,
+            max_cost_usd=max_cost_usd,
         )
         self.logger.info(f"🤖 Chat session initialized with model: {self.chat_session.model}")
-         
+
+    def _record_state_elision(self, kind: str, elided_chars: int) -> None:
+        self.state_elisions += 1
+        self.state_elided_chars += elided_chars
+        self.logger.info(
+            "MITIGATION R1 state_elision kind=%s elided_chars=%d",
+            kind,
+            elided_chars,
+        )
+
+    def render_goals(self, state: ProofState | None = None) -> str:
+        return render_state_goals(
+            state or self.backend_state,
+            max_chars=self.max_state_chars,
+            on_elision=self._record_state_elision,
+        )
+
+    def render_hypotheses(self, state: ProofState | None = None) -> str:
+        return render_state_hypotheses(
+            state or self.backend_state,
+            max_chars=self.max_state_chars,
+            on_elision=self._record_state_elision,
+        )
+
+    def cost_budget_exhausted(self) -> bool:
+        return self.chat_session.cost_budget_exhausted
+
+    def mitigation_statistics(self) -> dict[str, int]:
+        return {
+            "state_elisions": self.state_elisions,
+            "state_elided_chars": self.state_elided_chars,
+            "queries_after_elision": self.queries_after_elision,
+        }
+
     def build_initial_prompt(self, proof_tree_str: str) -> str:
+        """Build the first user prompt from the typed initial `ProofState`.
+
+        Built entirely from `self.backend_state`, which every backend returns
+        in the same shape, rather than re-parsing the source file. This is
+        what makes the prompt correct for Lean and Isabelle sources, which
+        `extract_essential_proof_content` (Rocq-syntax only) cannot parse.
+        """
         prompt = "Given the following context, choose the best function call to help complete the proof.\n\n"
-        prompt += "## PROOF FILE CONTEXT:\n"
-        proof_file_content = self.coq.get_proof_file_content()
-        clean_proof_file_content = clean_ansi_codes(proof_file_content)
-        essential_content = self.extract_essential_proof_content(clean_proof_file_content)
-        prompt += essential_content + "\n\n"
-        
+        prompt += "## PROOF CONTEXT:\n"
+        prompt += render_initial_context(
+            self.backend_state,
+            max_chars=self.max_state_chars,
+            on_elision=self._record_state_elision,
+        ) + "\n\n"
+
         # Initial plan: use proof plan if available
         if self.proof_plan:
             prompt += f"## CURRENT PROOF PLAN:\n{self.proof_plan}\n\n"
-        else:   
+        else:
             prompt += f"## CURRENT PROOF PLAN: None\n\n"
 
         return prompt
@@ -606,13 +790,19 @@ class ContextManager:
         
         return tool_response
     
-    def handle_query_call(self, query_content: str, tool_call_id: str) -> str:
+    async def handle_query_call(self, query_content: str, tool_call_id: str) -> str:
         
         if not self.enable_context_search:
             return "No results found: 'query' tool not available."
+        if self.state_elisions:
+            self.queries_after_elision += 1
+            self.logger.info(
+                "MITIGATION R1 query_after_elision count=%d",
+                self.queries_after_elision,
+            )
 
         # Execute context search
-        search_result, success = self._execute_context_search(query_content)
+        search_result, success = await self._execute_context_search(query_content)
 
         # Store for explain() / visualizer
         self.last_action_info.update({
@@ -630,37 +820,29 @@ class ContextManager:
         
         return tool_response
 
-    def handle_helper_lemma_call(self, helper_lemma_data: dict, tool_call_id: str) -> str:
-        """
-        Handle helper_lemma tool calls by constructing the assert tactic.
-        The controller applies the opening brace as a separate proof step.
-        """
+    def handle_helper_lemma_call(
+        self, helper_lemma_data: dict, tool_call_id: str
+    ) -> HelperLemmaSpec:
+        """Return the prover-independent helper lemma selected by the agent."""
         purpose = helper_lemma_data.get('purpose', '').strip()
         statement = helper_lemma_data.get('statement', '').strip()
         name = helper_lemma_data.get('name', '').strip()
 
         if not name or name == 'H':
             self.logger.warning("⚠️  Helper lemma name missing or generic; generating one.")
-
-        assert_statement = format_assert_statement(statement, name)
+            name = generate_helper_lemma_name(statement)
 
         self.last_action_info.update({
-            "helper_lemma": assert_statement,
+            "helper_lemma": {"name": name, "statement": statement},
             "helper_lemma_purpose": purpose,
         })
         self.logger.info(f"🔧 Helper lemma proposed: {name}")
         self.logger.info(f"   Purpose: {purpose}")
         self.logger.info(f"   Statement: {statement}")
-        self.logger.info(f"   Generated tactic: {assert_statement}")
-
-        return assert_statement
+        return HelperLemmaSpec(name=name, statement=statement)
 
     def get_tactic(self, tactic_content: str, tool_call_id: str) -> str:
-        # Ensure proper formatting
-        if not tactic_content.endswith('.') and not tactic_content.lower() == 'qed':
-            tactic_content += '.'
-               
-        return tactic_content
+        return tactic_content.strip()
 
     def get_action(self, context_prompt: str, role: str = "user", tool_call_id: str = None, tool_success: bool = False) -> tuple[dict, str]:
         """
@@ -783,14 +965,14 @@ class ContextManager:
             response_text = llm_result.get("response") or ""
             return {'type': 'tactic', 'content': response_text.strip() if response_text else "reflexivity"}
 
-    def _execute_context_search(self, query) -> tuple[str, bool]:
+    async def _execute_context_search(self, query) -> tuple[str, bool]:
         """Execute context search query and return formatted results."""
         try:
             if not self.context_search:
                 return "Context search not available", False
             
             # Use the context search system's unified search method
-            search_result = self.context_search.search(query)
+            search_result = await self.context_search.search(query)
             
             if not search_result or search_result.result_size == 0:
                 return f"No results found.", False
@@ -799,7 +981,7 @@ class ContextManager:
             
         except Exception as e:
             self.logger.error(f"Error executing context search: {e}")
-            return f"Context search error: {str(e)}"
+            return f"Context search error: {str(e)}", False
     
     def get_similar_history(self, proof_state: str, n: int = 5) -> List[Dict[str, str]]:
         try:

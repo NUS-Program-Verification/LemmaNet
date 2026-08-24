@@ -10,7 +10,9 @@ from agent.interactive_session import InteractiveSessionManager
 
 
 class _StubController:
-    """_report touches nothing on the controller, so a bare object suffices."""
+    """Only construction touches the backend; reporting is otherwise isolated."""
+
+    backend = object()
 
 
 def _session():

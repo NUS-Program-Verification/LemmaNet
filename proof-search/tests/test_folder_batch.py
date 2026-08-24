@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 #!/usr/bin/env python3
 import os
 import sys
@@ -9,7 +12,7 @@ from typing import List, Dict, Any
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from agent.context_manager import ContextManager
 from agent.proof_controller import ProofController
 from utils.config import ProofAgentConfig
@@ -77,8 +80,8 @@ def prove_single_file(coq_file: Path, config: ProofAgentConfig) -> bool:
             if not clean_proof_file(coq_file):
                 return False
             
-            # Initialize CoqInterface
-            coq_interface = CoqInterface(
+            # Initialize CoqPytSession
+            coqpyt_session = CoqPytSession(
                 file_path=str(coq_file),
                 workspace=config.coq.workspace or str(Path(coq_file).parent),
                 library_paths=config.coq.library_paths,
@@ -89,19 +92,19 @@ def prove_single_file(coq_file: Path, config: ProofAgentConfig) -> bool:
             
             try:
                 # Load the cleaned file
-                if not coq_interface.load():
+                if not coqpyt_session.load():
                     return False
                 
                 # Initialize ContextManager
                 context_manager = ContextManager(
-                    coq_interface,
+                    coqpyt_session,
                     api_key=config.llm.api_key,
                     enable_history_context=getattr(config, "enable_history_context", True)
                 )
                 
                 # Initialize ProofController with updated parameters
                 controller = ProofController(
-                    coq_interface=coq_interface,
+                    coqpyt_session=coqpyt_session,
                     context_manager=context_manager,
                     max_steps=100,  # Reasonable limit for testing
                     enable_context_search=getattr(config, "enable_context_search", True),
@@ -110,7 +113,7 @@ def prove_single_file(coq_file: Path, config: ProofAgentConfig) -> bool:
                 )
                 
                 # Check proof status
-                status = coq_interface.get_proof_status()
+                status = coqpyt_session.get_proof_status()
                 if not status.get("has_proof", False):
                     return False
                 
@@ -122,7 +125,7 @@ def prove_single_file(coq_file: Path, config: ProofAgentConfig) -> bool:
                 return success
             
             finally:
-                coq_interface.close()
+                coqpyt_session.close()
         
         except Exception as e:
             error_msg = str(e)

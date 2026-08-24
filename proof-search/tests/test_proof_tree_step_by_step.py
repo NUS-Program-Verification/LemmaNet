@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 #!/usr/bin/env python3
 """
 Test script to visualize proof tree evolution step by step.
@@ -11,7 +14,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from agent.context_manager import ContextManager
 from agent.proof_tree import ProofTree
 from agent.proof_controller import ProofController
@@ -51,8 +54,8 @@ def test_proof_tree_evolution():
     config = ProofAgentConfig.from_file(str(config_file))
     print(f"✅ Loaded configuration from {config_file}")
     
-    # Create CoqInterface
-    coq_interface = CoqInterface(
+    # Create CoqPytSession
+    coqpyt_session = CoqPytSession(
         file_path=str(coq_file),
         workspace=config.coq.workspace or str(coq_file.parent),
         library_paths=config.coq.library_paths,
@@ -61,19 +64,19 @@ def test_proof_tree_evolution():
     )
     
     try:
-        coq_interface.load()
-        print("✅ CoqInterface loaded")
+        coqpyt_session.load()
+        print("✅ CoqPytSession loaded")
         
         # Create ContextManager
         context_manager = ContextManager(
-            coq_interface=coq_interface,
+            coqpyt_session=coqpyt_session,
             api_key=config.llm.api_key
         )
         print("✅ ContextManager created")
         
         # Create ProofController - this maintains the proof tree
         controller = ProofController(
-            coq_interface=coq_interface,
+            coqpyt_session=coqpyt_session,
             context_manager=context_manager,
             max_steps=100,
             enable_recording=False
@@ -93,9 +96,9 @@ def test_proof_tree_evolution():
         print("🌳 Initialized new ProofTree")
 
         # Add initial root node to the proof tree
-        initial_goals = coq_interface.get_goal_str()
+        initial_goals = coqpyt_session.get_goal_str()
         if not controller.proof_tree.root:
-            initial_hypotheses = coq_interface.get_hypothesis()
+            initial_hypotheses = coqpyt_session.get_hypothesis()
             controller.proof_tree.add_node(
                 tactic="Proof.",
                 goals_before=initial_goals.strip() if initial_goals else '',
@@ -103,7 +106,7 @@ def test_proof_tree_evolution():
                 hypotheses_before=initial_hypotheses.strip() if initial_hypotheses else '',
                 hypotheses_after=initial_hypotheses.strip() if initial_hypotheses else '',
                 step_number=0,
-                subgoals_after=coq_interface.get_subgoals()
+                subgoals_after=coqpyt_session.get_subgoals()
             )
         
         # Print initial proof tree
@@ -135,9 +138,9 @@ def test_proof_tree_evolution():
             print('=' * 80)
             
             # Get state before for display
-            subgoals_before = coq_interface.get_subgoals()
-            goals_before = coq_interface.get_goal_str()
-            hypotheses_before = coq_interface.get_hypothesis()
+            subgoals_before = coqpyt_session.get_subgoals()
+            goals_before = coqpyt_session.get_goal_str()
+            hypotheses_before = coqpyt_session.get_hypothesis()
             
             print(f"\n📊 Before tactic:")
             print(f"   Subgoals count: {len(subgoals_before)}")
@@ -146,13 +149,13 @@ def test_proof_tree_evolution():
             success = controller._apply_tactic(tactic)
             
             if not success:
-                error = coq_interface.get_last_error()
+                error = coqpyt_session.get_last_error()
                 raise Exception(f"\n❌ Tactic failed: {error}")
             
             # Get state after for display
-            subgoals_after = coq_interface.get_subgoals()
-            goals_after = coq_interface.get_goal_str()
-            hypotheses_after = coq_interface.get_hypothesis()
+            subgoals_after = coqpyt_session.get_subgoals()
+            goals_after = coqpyt_session.get_goal_str()
+            hypotheses_after = coqpyt_session.get_hypothesis()
             
             print(f"\n✅ Tactic applied successfully!")
             print(f"📊 After tactic:")
@@ -215,8 +218,8 @@ def test_proof_tree_evolution():
         return False
         
     finally:
-        coq_interface.close()
-        print("\n✅ CoqInterface closed")
+        coqpyt_session.close()
+        print("\n✅ CoqPytSession closed")
 
 
 if __name__ == "__main__":

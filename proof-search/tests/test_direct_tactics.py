@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 #!/usr/bin/env python3
 """
 Simple test script to check if three tactics can prove the goal.
@@ -10,7 +13,7 @@ from pathlib import Path
 # Add the parent directory to Python path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from utils.logger import setup_logger
 
 def test_three_tactics():
@@ -24,7 +27,7 @@ def test_three_tactics():
     
     try:
         # Load the Coq file
-        coq = CoqInterface(file_path)
+        coq = CoqPytSession(file_path)
         coq.load()
         
         # Clear existing tactics

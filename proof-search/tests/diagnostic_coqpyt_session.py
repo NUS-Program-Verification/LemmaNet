@@ -5,7 +5,7 @@ from pathlib import Path
 # Add the parent directory to Python path so we can import backend modules
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 
 
 if __name__ == "__main__":
@@ -17,7 +17,7 @@ if __name__ == "__main__":
         print(f"Error: Example file not found at {file_path}")
         sys.exit(1)
     
-    coq = CoqInterface(str(file_path))
+    coq = CoqPytSession(str(file_path))
     coq.load()
     #coq.clear_all_proof_scripts() # <--- This will clear all tactics, leaving just "Proof."
     #coq.proof_file.run()  # Re-parse the file

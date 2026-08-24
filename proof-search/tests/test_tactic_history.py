@@ -1,3 +1,6 @@
+import pytest
+pytestmark = pytest.mark.integration
+
 import os
 import sys
 import json
@@ -7,7 +10,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.coq_interface import CoqInterface
+from backend.rocq.session import CoqPytSession
 from agent.history_recorder import TacticHistoryManager, TacticHistoryEntry
 from utils.config import ProofAgentConfig
 
@@ -25,7 +28,7 @@ def clean_ansi_codes(text):
     return ansi_escape.sub('', text)
 
 def debug_coq_setup():
-    """Debug the CoqInterface setup process step by step"""
+    """Debug the CoqPytSession setup process step by step"""
     print("\n🔍 DEBUGGING COQ SETUP PROCESS")
     print("=" * 50)
     
@@ -92,19 +95,19 @@ def debug_coq_setup():
             traceback.print_exc()
             return False
         
-        # Create CoqInterface
-        print(f"🔧 Creating CoqInterface...")
+        # Create CoqPytSession
+        print(f"🔧 Creating CoqPytSession...")
         try:
-            coq_interface = CoqInterface(
+            coqpyt_session = CoqPytSession(
                 file_path=str(coq_file),
                 workspace=config.coq.workspace or str(coq_file.parent),
                 library_paths=config.coq.library_paths,
                 auto_setup_coqproject=config.coq.auto_setup_coqproject,
                 timeout=config.coq.timeout
             )
-            print(f"✅ CoqInterface created successfully")
+            print(f"✅ CoqPytSession created successfully")
         except Exception as e:
-            print(f"❌ Failed to create CoqInterface: {e}")
+            print(f"❌ Failed to create CoqPytSession: {e}")
             import traceback
             traceback.print_exc()
             return False
@@ -112,11 +115,11 @@ def debug_coq_setup():
         # Try to load the file
         print(f"📂 Loading Coq file...")
         try:
-            load_result = coq_interface.load()
+            load_result = coqpyt_session.load()
             if load_result:
-                print(f"✅ CoqInterface loaded successfully")
+                print(f"✅ CoqPytSession loaded successfully")
             else:
-                error_msg = coq_interface.get_last_error()
+                error_msg = coqpyt_session.get_last_error()
                 print(f"❌ Failed to load file: {error_msg}")
                 return False
         except Exception as e:
@@ -129,8 +132,8 @@ def debug_coq_setup():
         print(f"🧪 Testing simple tactic application...")
         try:
             # Get initial state
-            initial_goals = clean_ansi_codes(coq_interface.get_goal_str())
-            initial_hypotheses = clean_ansi_codes(coq_interface.get_hypothesis())
+            initial_goals = clean_ansi_codes(coqpyt_session.get_goal_str())
+            initial_hypotheses = clean_ansi_codes(coqpyt_session.get_hypothesis())
             
             print(f"📊 Initial state:")
             print(f"   - Goals: {initial_goals[:100]}...")
@@ -140,14 +143,14 @@ def debug_coq_setup():
             test_tactic = "intros i_1 i Hle Hlow Hup Hup_i Hsint."
             print(f"🎯 Applying tactic: {test_tactic}")
             
-            success = coq_interface.apply_tactic(test_tactic)
+            success = coqpyt_session.apply_tactic(test_tactic)
             
             if success:
                 print(f"✅ Tactic applied successfully")
                 
                 # Get new state
-                new_goals = clean_ansi_codes(coq_interface.get_goal_str())
-                new_hypotheses = clean_ansi_codes(coq_interface.get_hypothesis())
+                new_goals = clean_ansi_codes(coqpyt_session.get_goal_str())
+                new_hypotheses = clean_ansi_codes(coqpyt_session.get_hypothesis())
                 
                 print(f"📊 New state:")
                 print(f"   - Goals: {new_goals[:100]}...")
@@ -202,7 +205,7 @@ def debug_coq_setup():
                     print(f"❌ File not created")
                     return False
             else:
-                error_msg = coq_interface.get_last_error()
+                error_msg = coqpyt_session.get_last_error()
                 print(f"❌ Tactic failed: {error_msg}")
                 return False
                 
@@ -214,8 +217,8 @@ def debug_coq_setup():
         
         finally:
             try:
-                coq_interface.close()
-                print(f"🔒 CoqInterface closed")
+                coqpyt_session.close()
+                print(f"🔒 CoqPytSession closed")
             except:
                 pass
                 
