@@ -52,6 +52,7 @@ The JSON config file has three top-level sections: `llm`, `coq`, `ablation`, plu
 |---|---|---|---|
 | `model` | string | `openai/gpt-4.1` | LLM model name with provider prefix. See [here](https://docs.litellm.ai/docs/providers). |
 | `temperature` | float | `0.1` | Sampling temperature. |
+| `reasoning_effort` | string or null | `null` | Optional model reasoning effort (for example, `none`, `low`, or `medium`). |
 | `max_tokens` | int | `512` | Maximum tokens per LLM response. |
 | `api_key` | string | `null` | API key. Can also be set via env var based on the provider (e.g. `OPENAI_API_KEY`). |
 | `api_base` | string | `null` | Optional custom API base URL for LiteLLM providers. |

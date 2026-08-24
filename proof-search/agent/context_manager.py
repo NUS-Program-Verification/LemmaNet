@@ -167,7 +167,8 @@ class CoqChatSession:
     GLOBAL_CACHE_FILE = "/tmp/litellm_cache.json"
 
     def __init__(self,
-                 model=None, temperature=0, api_key=None, api_base=None,
+                 model=None, temperature=0, reasoning_effort=None,
+                 api_key=None, api_base=None,
                  max_tokens=15000, timeout=30,
                  enable_caching=True,
                  enable_context_search=True,
@@ -183,6 +184,7 @@ class CoqChatSession:
         self.api_key = api_key
         self.api_base = api_base
         self.temperature = temperature
+        self.reasoning_effort = reasoning_effort
         self.max_tokens = max_tokens
         self.timeout = timeout
         if max_cost_usd is not None and max_cost_usd < 0:
@@ -473,6 +475,11 @@ class CoqChatSession:
                 "model": self.model,
                 "messages": messages_to_send,
                 "temperature": self.temperature,
+                **(
+                    {"reasoning_effort": self.reasoning_effort}
+                    if self.reasoning_effort is not None
+                    else {}
+                ),
                 "max_tokens": self.max_tokens,
                 "tools": self.tools,
                 "tool_choice": "required",
@@ -645,6 +652,7 @@ class ContextManager:
         initial_state: ProofState,
         model=None,
         temperature=0,
+        reasoning_effort=None,
         api_key=None,
         api_base=None,
         max_tokens=15000,
@@ -671,6 +679,7 @@ class ContextManager:
         self.api_key = api_key
         self.api_base = api_base
         self.temperature = temperature
+        self.reasoning_effort = reasoning_effort
         self.max_tokens = max_tokens
         self.timeout = timeout
         self.enable_history_context = enable_history_context
@@ -704,6 +713,7 @@ class ContextManager:
         self.chat_session = CoqChatSession(
             model=model,
             temperature=temperature,
+            reasoning_effort=reasoning_effort,
             api_key=api_key,
             api_base=api_base,
             max_tokens=max_tokens,

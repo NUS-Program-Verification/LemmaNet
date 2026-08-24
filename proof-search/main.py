@@ -164,6 +164,7 @@ async def initialize_components(
             initial_state=initial_state,
             model=config.llm.model,
             temperature=config.llm.temperature,
+            reasoning_effort=config.llm.reasoning_effort,
             api_key=config.llm.api_key,
             api_base=config.llm.api_base,
             max_tokens=config.llm.max_tokens,

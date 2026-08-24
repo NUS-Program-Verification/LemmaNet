@@ -9,6 +9,7 @@ class LLMConfig:
     """Configuration for LLM settings."""
     model: str = "openai/gpt-4.1"
     temperature: float = 0.1
+    reasoning_effort: Optional[str] = None
     max_tokens: int = 512
     api_key: Optional[str] = None
     api_base: Optional[str] = None
