@@ -14,4 +14,6 @@
 
 ## Next task
 
-Push `contrib/rocq-wired` and open its PR with base `contrib/rocq-backend`.
+Review the narrow fork stack [#1](https://github.com/dingf3ng/LemmaNet/pull/1) → [#2](https://github.com/dingf3ng/LemmaNet/pull/2) → [#5](https://github.com/dingf3ng/LemmaNet/pull/5). The corresponding upstream sequence is [#3](https://github.com/NUS-Program-Verification/LemmaNet/pull/3) → [#4](https://github.com/NUS-Program-Verification/LemmaNet/pull/4) → draft [#7](https://github.com/NUS-Program-Verification/LemmaNet/pull/7).
+
+After upstream #4 merges, rebase this branch onto the updated upstream `main`, push with `--force-with-lease`, and mark #7 ready for review.
