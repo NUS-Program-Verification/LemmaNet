@@ -14,4 +14,6 @@
 
 ## Next task
 
-Push `contrib/isabelle-wired` and open its PR with base `contrib/isabelle-backend`.
+Review the narrow fork stack [#1](https://github.com/dingf3ng/LemmaNet/pull/1) → [#4](https://github.com/dingf3ng/LemmaNet/pull/4) → [#7](https://github.com/dingf3ng/LemmaNet/pull/7). The corresponding upstream sequence is [#3](https://github.com/NUS-Program-Verification/LemmaNet/pull/3) → [#6](https://github.com/NUS-Program-Verification/LemmaNet/pull/6) → draft [#9](https://github.com/NUS-Program-Verification/LemmaNet/pull/9).
+
+After upstream #6 merges, rebase this branch onto the updated upstream `main`, push with `--force-with-lease`, and mark #9 ready for review.
