@@ -1,6 +1,20 @@
+import inspect
+import os
 import shutil
+import tempfile
 from pathlib import Path
-from typing import Optional
+
+import pytest
+
+
+def skip_if_libraries_missing(config):
+    for entry in config.coq.library_paths or []:
+        path = entry["path"] if isinstance(entry, dict) else entry.path
+        if not os.path.isdir(path):
+            pytest.skip(
+                f"Coq library '{entry.get('name', '?') if isinstance(entry, dict) else '?'}' "
+                f"not available at {path}; configure coq.library_paths (README step 3)"
+            )
 
 # Project root for tests
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -92,3 +106,32 @@ def get_example_file() -> Path:
     """Get path to the standard example.v test file."""
     return PROJECT_ROOT / "examples" / "example.v"
 
+
+TEMP_EXAMPLE_ROOT = Path(tempfile.gettempdir()) / "autorocq-test-examples"
+
+
+def temp_example_copy(name: str) -> Path:
+    """
+    Copy an example .v file to a stable temp path and return the copy.
+
+    Tests must never run against the tracked files in examples/.
+
+    The copy lives under a *fixed* directory for better coqpyt caching.
+
+    Args:
+        name: File name under examples/, e.g. "example.v".
+
+    Returns:
+        Path to the writable copy.
+    """
+    src = PROJECT_ROOT / "examples" / name
+
+    caller = inspect.currentframe().f_back
+    owner = Path(caller.f_globals.get("__file__", "shared")).stem
+
+    tmp_dir = TEMP_EXAMPLE_ROOT / owner
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    dst = tmp_dir / src.name
+    shutil.copyfile(src, dst)
+    return dst

@@ -9,7 +9,7 @@
 ---
 
 
-This repository contains the source code of LemmaNet, an agent prover in Rocq (formerly Coq) 8.18.0.
+This repository contains the source code of LemmaNet, an agent prover in Rocq (formerly Coq) 9.0.0.
 It is built on top of [AutoRocq](https://github.com/NUS-Program-Verification/AutoRocq), and is designed specifically to prove verification conditions (VCs) from program verification tasks.
 
 The main differentiator of LemmaNet is the ability to discover *helper lemmas*, in two stages:
@@ -105,7 +105,7 @@ For models from other providers, see the [config readme](proof-search/configs/re
 
 ### Quickstart (Docker)
 
-The image pins Rocq 8.18.0 and the full `opam switch`, so you do not need a local OCaml/Rocq toolchain:
+The image pins Rocq 9.0.0 and the full `opam switch`, so you do not need a local OCaml/Rocq toolchain:
 
 ```bash
 docker build -t lemmanet -f dockerfile/agent.dockerfile .

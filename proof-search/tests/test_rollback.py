@@ -8,10 +8,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.coq_interface import CoqInterface
 from utils.config import ProofAgentConfig
-from tests.test_utils import reset_coq_file_to_admitted, restore_coq_file_from_backup
+from tests.test_utils import temp_example_copy, skip_if_libraries_missing
 
 # --- CONFIGURATION ---
-coq_file = PROJECT_ROOT / "examples" / "main_loop_invariant_2_established_Coq.v"
+coq_file = temp_example_copy("main_loop_invariant_2_established_Coq.v")
 config_file = PROJECT_ROOT / "configs" / "default_config.json"
 
 def print_current_goals(coq_interface):
@@ -138,6 +138,7 @@ def test_rollback_functionality():
         
         # Load configuration and initialize CoqInterface
         config = ProofAgentConfig.from_file(str(config_file))
+        skip_if_libraries_missing(config)
         coq_interface = CoqInterface(
             file_path=str(coq_file),
             workspace=config.coq.workspace or str(coq_file.parent),
