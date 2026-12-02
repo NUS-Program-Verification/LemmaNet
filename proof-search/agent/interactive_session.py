@@ -226,7 +226,8 @@ class InteractiveSessionManager:
                 self._display_state()
                 return
 
-    def _do_user_tactic(self, tactic: str, silent: bool = False, record_helper_lemma: bool = True):
+    def _do_user_tactic(self, tactic: str, silent: bool = False, record_helper_lemma: bool = True,
+                        allow_give_up: bool = False):
         if not tactic:
             print("Usage: tactic <tactic_string>")
             return
@@ -239,7 +240,7 @@ class InteractiveSessionManager:
         goals_before = self.controller.coq.get_goal_str()
         hyps_before = self.controller.coq.get_hypothesis()
 
-        success = self.controller.coq.apply_tactic(tactic)
+        success = self.controller._apply_tactic(tactic, allow_give_up=allow_give_up)
         if not success:
             error = self.controller.coq.get_last_error()
             self.logger.debug(f"User Tactic failed: {tactic!r} — {error}")
@@ -256,6 +257,9 @@ class InteractiveSessionManager:
             goals_before or '', goals_after or '',
             hyps_before or '', hyps_after or ''
         )
+        if not tactic_with_state:
+            print(f"Tactic reverted: {self.controller.coq.get_last_error()}")
+            return
         tactic_with_state['source'] = 'user'
         self.controller._tactics_with_states.append(tactic_with_state)
         self.logger.debug(f"User Tactic applied: {tactic!r}")
@@ -264,6 +268,9 @@ class InteractiveSessionManager:
             print(f"✅ Tactic applied: {tactic}")
 
         status = self.controller.coq.get_proof_completion_status()
+        if status.get('ready_for_qed') and not status.get('qed_already_applied'):
+            if self.controller.coq.apply_qed():
+                status = self.controller.coq.get_proof_completion_status()
         if status.get('is_complete') and status.get('qed_already_applied'):
             print("🎉 Proof complete!")
             self.controller.is_successful = True
@@ -322,7 +329,7 @@ class InteractiveSessionManager:
             return
         print("⚠️  Admitting this sub-proof — the enclosing proof can no longer be closed with Qed.")
         print("    Use 'drop' or 'rollback' to remove it before finishing the proof.")
-        self._do_user_tactic("admit.", record_helper_lemma=False)
+        self._do_user_tactic("admit.", record_helper_lemma=False, allow_give_up=True)
 
     def _do_hint(self, hint: str):
         if not hint:

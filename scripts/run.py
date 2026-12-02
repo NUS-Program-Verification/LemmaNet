@@ -1064,6 +1064,11 @@ Use --skip-preprocessing to bypass all Ghost-VC processing and use only the orig
         if latest_autorocq:
             result_autorocq = result_dir / latest_autorocq.name
             shutil.move(str(latest_autorocq), str(result_autorocq))
+            # The prover works on a scratch copy and saves the proof into its
+            # output directory; keep the top-level .v as the final proof, as before.
+            proved = result_autorocq / work_vc_file.name
+            if proved.exists():
+                shutil.copy2(proved, result_dir / work_vc_file.name.replace(f"{parent_dir_clean}_", "", 1))
         else:
             print(f"Warning: No autorocq directory found in {WORK_DIR}")
         

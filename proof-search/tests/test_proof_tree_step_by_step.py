@@ -7,6 +7,8 @@ Uses ProofController._apply_tactic() which maintains the proof tree automaticall
 import sys
 from pathlib import Path
 
+import pytest
+
 # Add project root to path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -16,10 +18,15 @@ from agent.context_manager import ContextManager
 from agent.proof_tree import ProofTree
 from agent.proof_controller import ProofController
 from utils.config import ProofAgentConfig
-from tests.test_utils import reset_coq_file_to_admitted
+from tests.test_utils import (
+    create_coq_interface,
+    configure_test_library,
+    reset_coq_file_to_admitted,
+    temp_example_copy,
+)
 
 # --- CONFIGURATION ---
-coq_file = PROJECT_ROOT / "examples" / "hex2bin_assert_3.v"
+coq_file = temp_example_copy("hex2bin_assert_3.v")
 config_file = PROJECT_ROOT / "configs" / "default_config.json"
 
 
@@ -36,32 +43,23 @@ def test_proof_tree_evolution():
     print("=" * 80)
     
     # Create output directory for proof tree visualizations
-    output_dir = PROJECT_ROOT / "examples" / "proof_tree_debug"
+    output_dir = coq_file.parent / "proof_tree_debug"
     output_dir.mkdir(exist_ok=True)
     print(f"📁 Proof tree PNGs will be saved to: {output_dir}")
     
     # Clean the file first
     print("\n🧹 Cleaning proof file...")
-    if not reset_coq_file_to_admitted(coq_file, backup=True):
-        print("❌ Failed to clean file")
-        return False
+    assert reset_coq_file_to_admitted(coq_file, backup=True)
     print("✅ File cleaned successfully")
     
     # Load configuration
-    config = ProofAgentConfig.from_file(str(config_file))
+    config = configure_test_library(ProofAgentConfig.from_file(str(config_file)))
     print(f"✅ Loaded configuration from {config_file}")
     
     # Create CoqInterface
-    coq_interface = CoqInterface(
-        file_path=str(coq_file),
-        workspace=config.coq.workspace or str(coq_file.parent),
-        library_paths=config.coq.library_paths,
-        auto_setup_coqproject=config.coq.auto_setup_coqproject,
-        timeout=config.coq.timeout
-    )
+    coq_interface = create_coq_interface(coq_file, config=config)
     
     try:
-        coq_interface.load()
         print("✅ CoqInterface loaded")
         
         # Create ContextManager
@@ -76,13 +74,14 @@ def test_proof_tree_evolution():
             coq_interface=coq_interface,
             context_manager=context_manager,
             max_steps=100,
-            enable_recording=False
+            enable_recording=False,
+            output_dir=str(output_dir)
         )
         print("✅ ProofController created")
         
         # Initialize proof controller
         controller.current_theorem_name = "hex2bin_assert_3"
-        controller.step_count = 0
+        controller.gen_step_count = 0
         controller.successful_tactics = []
         
         print(f"\n📋 Starting proof: {controller.current_theorem_name}")
@@ -145,9 +144,7 @@ def test_proof_tree_evolution():
             # USE ProofController._apply_tactic()
             success = controller._apply_tactic(tactic)
             
-            if not success:
-                error = coq_interface.get_last_error()
-                raise Exception(f"\n❌ Tactic failed: {error}")
+            assert success, coq_interface.get_last_error()
             
             # Get state after for display
             subgoals_after = coq_interface.get_subgoals()
@@ -171,6 +168,7 @@ def test_proof_tree_evolution():
                 hypotheses_before,
                 hypotheses_after
             )
+            assert len(controller.proof_tree.open_subgoals) == len(subgoals_after)
             
             # Print the proof tree using get_proof_tree_string()
             print("\n" + "🌳" * 30)
@@ -191,7 +189,7 @@ def test_proof_tree_evolution():
         if 'metadata' in tree_dict:
             metadata = tree_dict['metadata']
             print(f"   Open subgoals: {metadata.get('open_subgoals_count', 0)}")
-            print(f"   Total steps applied: {controller.step_count}")
+            print(f"   Total steps applied: {controller.gen_step_count}")
         
         # Print final full tree
         print("\n" + "=" * 80)
@@ -206,13 +204,9 @@ def test_proof_tree_evolution():
         print(f"\n💾 Saved final proof tree PNG: {final_png_path}.png")
         
         print("\n🎉 Test completed successfully!")
-        return True
         
     except Exception as e:
-        print(f"\n❌ Test failed with exception: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
+        pytest.fail(f"proof-tree evolution failed: {e}")
         
     finally:
         coq_interface.close()
@@ -224,14 +218,14 @@ if __name__ == "__main__":
     print("   Using ProofController._apply_tactic() to maintain proof tree")
     print("=" * 80)
     
-    success = test_proof_tree_evolution()
+    test_proof_tree_evolution()
+    success = True
     
     print("\n" + "=" * 80)
     if success:
         print("🎉 TEST PASSED!")
         print("✅ Examined all tactics successfully")
         print("✅ Proof tree maintained automatically by ProofController._apply_tactic()")
-        print("✅ Check examples/proof_tree_debug/ for PNG visualizations")
     else:
         print("❌ TEST FAILED!")
     

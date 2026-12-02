@@ -81,7 +81,8 @@ def test_helper_lemma_completion_closes_subproof(tmp_path):
             assert coq_interface.apply_tactic(tactic), coq_interface.get_last_error()
             print_current_proof_state(coq_interface)
 
-        assert not coq_interface.is_helper_lemma_proof_complete()
+        assert not coq_interface.is_helper_lemma_ready_to_close()
+        assert not coq_interface.close_helper_lemma()
 
         print("\nSolving helper lemma sub-proof")
         helper_tactics = [
@@ -95,15 +96,21 @@ def test_helper_lemma_completion_closes_subproof(tmp_path):
 
         print_current_proof_state(coq_interface)
 
-        assert coq_interface.is_helper_lemma_proof_complete()
+        assert coq_interface.is_helper_lemma_ready_to_close()
+        assert coq_interface.close_helper_lemma()
         assert coq_interface.proof.steps[-1].text.strip() == "}"
 
         print("\nSolving main proof with helper lemma in context")
         assert coq_interface.apply_tactic("apply Hhelper."), coq_interface.get_last_error()
 
+        # Completion checks are read-only; Qed is applied explicitly
         status = coq_interface.get_proof_completion_status()
         assert status["is_complete"], status
-        assert status["qed_already_applied"], status
+        assert status["ready_for_qed"], status
+        assert not status["qed_already_applied"], status
+
+        assert coq_interface.apply_qed(), coq_interface.get_last_error()
+        assert coq_interface.get_proof_completion_status()["qed_already_applied"]
 
     finally:
         coq_interface.close()

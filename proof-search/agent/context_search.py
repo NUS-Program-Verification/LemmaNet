@@ -1,8 +1,9 @@
 """
 Context Search Module for Proof Agent
 
-Provides Coq Command Search: Uses Coq's built-in Search/Print/Check/About/Locate/Print Assumptions commands
-with adaptive result size management.
+ContextSearch is the agent-facing search API: it runs Coq's built-in
+Search/Print/Check/About/Locate/Print Assumptions commands through
+CoqInterface.execute_query(), with adaptive result size management.
 """
 
 import re
@@ -13,10 +14,9 @@ from utils.logger import setup_logger
 
 @dataclass
 class SearchResult:
-    """Represents a search result with relevance score."""
+    """Represents a search result and how it was reduced."""
     content: str
     source: str  # 'coq_command'
-    relevance_score: float
     metadata: Dict[str, Any] = None
     result_size: int = 0
     original_size: int = 0  # Track original size before reduction
@@ -31,7 +31,7 @@ class ResultReducer:
         self.max_medium_result = 1000     # Boundary-aware truncation for 500-1K
         self.max_large_result = 1000      # Heavy reduction for >1K
         self.max_entries = 10             # Max entries in summaries
-        self.result_hit_count = {}        # Count of results hit {hash: count}
+        self.result_hit_count = {}        # Retrieval counts by qualified identifier
 
         # Setup logger
         self.logger = setup_logger("ResultReducer")
@@ -119,9 +119,9 @@ class ResultReducer:
         # Show top entries with their signatures
         for i, entry in enumerate(ranked_entries[:self.max_entries]):
             
-            # Update result hit count for this entry
-            result_hash = hash(frozenset(entry.items()))
-            self.result_hit_count[result_hash] = self.result_hit_count.get(result_hash, 0) + 1
+            # Rocq identifiers are case-sensitive and include their module.
+            seen = entry.get('full_name', entry.get('name', ''))
+            self.result_hit_count[seen] = self.result_hit_count.get(seen, 0) + 1
             
             name = entry.get('name', 'Unknown')
             signature = entry.get('signature', '')
@@ -236,14 +236,12 @@ class ResultReducer:
             if len(name) < 10:
                 score += 1
             
-            # Prefer standard library entries
-            if module in ['Z', 'Nat', 'List', 'Bool', 'Arith']:
+            if module in ['z', 'nat', 'list', 'bool', 'arith']:
                 score += 1
-            
-            # Apply hit count penalty (compute hash from entry name)
-            import hashlib
-            result_hash = hashlib.md5(name.encode()).hexdigest()
-            hit_count = self.result_hit_count.get(result_hash, 0)
+
+            # Apply per-session decay only to the same qualified identifier.
+            seen = entry.get('full_name', entry.get('name', ''))
+            hit_count = self.result_hit_count.get(seen, 0)
             if hit_count > 0:
                 # exponential decay of frequently retrieved results
                 score -= 2 ** (hit_count - 1)
@@ -304,8 +302,12 @@ class ResultReducer:
         return categories
 
 
-class CoqCommandSearch:
-    """Handles Coq command-line search operations with adaptive result reduction."""
+class ContextSearch:
+    """The agent-facing search API: Coq query commands with adaptive reduction.
+
+    search() takes a command as written, execute_coq_query() is the typed entry
+    point, and the rest name one command each.
+    """
     
     def __init__(self, coq_interface):
         """
@@ -318,7 +320,7 @@ class CoqCommandSearch:
         self.reducer = ResultReducer()
 
         # Setup logger
-        self.logger = setup_logger("CoqCommandSearch")
+        self.logger = setup_logger("ContextSearch")
         
         # Ensure the CoqInterface is loaded
         if not hasattr(self.coq, 'proof_file') or self.coq.proof_file is None:
@@ -328,8 +330,17 @@ class CoqCommandSearch:
             except Exception as e:
                 self.logger.error(f"❌ Failed to load CoqInterface: {e}")
     
-    def _create_search_result(self, content: str, query: str, query_type: str, goal_context: str = "") -> SearchResult:
-        """Create a SearchResult with adaptive size reduction."""
+    def _create_search_result(self, content: Optional[str], query: str, query_type: str, goal_context: str = "") -> SearchResult:
+        """Create a reduced result and preserve backend failures."""
+        if content is None:
+            error = self.coq.get_last_error() or "query failed"
+            self.logger.warning(f"Query failed: {query} -> {error}")
+            return SearchResult(
+                content=f"Query failed: {error}",
+                source='coq_command',
+                metadata={'query': query, 'type': query_type, 'error': error},
+            )
+
         original_size = len(content) if content else 0
         
         # Apply adaptive reduction
@@ -343,7 +354,6 @@ class CoqCommandSearch:
         return SearchResult(
             content=reduced_content,
             source='coq_command',
-            relevance_score=1.0 if reduced_content and "No results found" not in reduced_content else 0.0,
             metadata={
                 'query': query, 
                 'type': query_type,
@@ -359,7 +369,7 @@ class CoqCommandSearch:
     def search_lemma(self, lemma_name: str, goal_context: str = "") -> SearchResult:
         """Search for a specific lemma or theorem."""
         query = f"Search {lemma_name}."
-        result = self.coq.search(query)
+        result = self.coq.execute_query(query)
         return self._create_search_result(result, query, 'search_lemma', goal_context)
     
     def search_pattern(self, pattern: str, goal_context: str = "") -> SearchResult:
@@ -369,13 +379,13 @@ class CoqCommandSearch:
             pattern = f"({pattern})"
         
         query = f"Search {pattern}."
-        result = self.coq.search(query)
+        result = self.coq.execute_query(query)
         return self._create_search_result(result, query, 'search_pattern', goal_context)
     
     def print_definition(self, identifier: str) -> SearchResult:
         """Print the definition of an identifier."""
         query = f"Print {identifier}."
-        result = self.coq.search(query)
+        result = self.coq.execute_query(query)
         return self._create_search_result(result, query, 'print_definition')
     
     def print_assumptions(self, identifier: str = None) -> SearchResult:
@@ -385,46 +395,60 @@ class CoqCommandSearch:
         else:
             query = "Print Assumptions."
         
-        result = self.coq.search(query)
+        result = self.coq.execute_query(query)
         return self._create_search_result(result, query, 'print_assumptions')
     
     def locate_definition(self, identifier: str) -> SearchResult:
         """Locate the definition of an identifier."""
         query = f"Locate {identifier}."
-        result = self.coq.search(query)
+        result = self.coq.execute_query(query)
         return self._create_search_result(result, query, 'locate_definition')
     
     def about_identifier(self, identifier: str) -> SearchResult:
         """Get information about an identifier."""
         query = f"About {identifier}."
-        result = self.coq.search(query)
+        result = self.coq.execute_query(query)
         return self._create_search_result(result, query, 'about_identifier')
     
     def check_term(self, term: str) -> SearchResult:
         """Check the type of a term."""
         query = f"Check {term}."
-        result = self.coq.search(query)
+        result = self.coq.execute_query(query)
         return self._create_search_result(result, query, 'check_term')
     
-    def auto_search(self, search_request: str, goal_context: str = "") -> SearchResult:
-        """Automatically determine search type and execute with adaptive reduction."""
-        search_request = search_request.strip()
-        
-        # All commands now go through the enhanced search() method
-        result = self.coq.search(search_request)
-        
-        # Determine type from command
-        cmd_type = search_request.split()[0].lower() if search_request else 'unknown'
-        type_mapping = {
-            'search': 'direct_search',
-            'print': 'direct_print',
-            'locate': 'direct_locate', 
-            'about': 'direct_about',
-            'check': 'direct_check'
-        }
+    def search(self, query: str, goal_context: str = "") -> SearchResult:
+        """Run a Coq query command as written, with adaptive result reduction.
 
-        query_type = type_mapping.get(cmd_type, 'auto_search')
-        return self._create_search_result(result, search_request, query_type, goal_context)
+        Never raises: a failure comes back as a SearchResult whose content says
+        what went wrong and whose metadata carries 'error', which is what
+        ContextManager reads to tell a failure from an empty result.
+        """
+        try:
+            search_request = query.strip()
+
+            result = self.coq.execute_query(search_request)
+            
+            # Determine type from command
+            cmd_type = search_request.split()[0].lower() if search_request else 'unknown'
+            type_mapping = {
+                'search': 'direct_search',
+                'print': 'direct_print',
+                'locate': 'direct_locate', 
+                'about': 'direct_about',
+                'check': 'direct_check'
+            }
+
+            query_type = type_mapping.get(cmd_type, 'auto_search')
+            return self._create_search_result(result, search_request, query_type, goal_context)
+        except Exception as e:
+            self.logger.error(f"Error in Coq command search: {e}")
+            error_message = f"Search error: {str(e)}"
+            return SearchResult(
+                content=error_message,
+                source='coq_command',
+                metadata={'query': query, 'error': str(e)},
+                result_size=len(error_message)
+            )
     
     def execute_coq_query(self, query_type: str, identifier: str = None, pattern: str = None, goal_context: str = "") -> SearchResult:
         """Execute a Coq query by type with parameters and adaptive reduction."""
@@ -439,7 +463,6 @@ class CoqCommandSearch:
                     return SearchResult(
                         content=error_msg,
                         source='coq_command',
-                        relevance_score=0.0,
                         metadata={'query_type': query_type, 'error': 'Missing parameters'},
                         result_size=len(error_msg)
                     )
@@ -451,7 +474,6 @@ class CoqCommandSearch:
                     return SearchResult(
                         content=error_msg,
                         source='coq_command',
-                        relevance_score=0.0,
                         metadata={'query_type': query_type, 'error': 'Missing identifier'},
                         result_size=len(error_msg)
                     )
@@ -465,7 +487,6 @@ class CoqCommandSearch:
                     return SearchResult(
                         content=error_msg,
                         source='coq_command',
-                        relevance_score=0.0,
                         metadata={'query_type': query_type, 'error': 'Missing identifier'},
                         result_size=len(error_msg)
                     )
@@ -477,7 +498,6 @@ class CoqCommandSearch:
                     return SearchResult(
                         content=error_msg,
                         source='coq_command',
-                        relevance_score=0.0,
                         metadata={'query_type': query_type, 'error': 'Missing identifier'},
                         result_size=len(error_msg)
                     )
@@ -489,7 +509,6 @@ class CoqCommandSearch:
                     return SearchResult(
                         content=error_msg,
                         source='coq_command',
-                        relevance_score=0.0,
                         metadata={'query_type': query_type, 'error': 'Missing term'},
                         result_size=len(error_msg)
                     )
@@ -498,62 +517,15 @@ class CoqCommandSearch:
                 return SearchResult(
                     content=error_msg,
                     source='coq_command',
-                    relevance_score=0.0,
                     metadata={'query_type': query_type, 'error': 'Unknown query type'},
                     result_size=len(error_msg)
                 )
         except Exception as e:
             error_msg = f"Error executing {query_type}: {str(e)}"
+            self.logger.error(error_msg)
             return SearchResult(
                 content=error_msg,
                 source='coq_command',
-                relevance_score=0.0,
                 metadata={'query_type': query_type, 'error': str(e)},
                 result_size=len(error_msg)
             )
-
-
-class ContextSearch:
-    """
-    Simplified context search interface with adaptive result reduction.
-    """
-    
-    def __init__(self, coq_interface, history_file: str = None):
-        """
-        Initialize context search with CoqInterface.
-        
-        Args:
-            coq_interface: Instance of CoqInterface from backend.coq_interface
-            history_file: Ignored (kept for backward compatibility)
-        """
-        self.coq_search = CoqCommandSearch(coq_interface)
-        self.logger = setup_logger("ContextSearch")
-    
-    def search(self, query: str, goal_context: str = "") -> SearchResult:
-        """
-        Simplified search interface with adaptive result reduction.
-        
-        Args:
-            query: Search query string
-            goal_context: Current proof goal context for relevance ranking
-        
-        Returns:
-            SearchResult from Coq command execution
-        """
-        try:
-            return self.coq_search.auto_search(query, goal_context)
-        except Exception as e:
-            self.logger.error(f"Error in Coq command search: {e}")
-            error_message = f"Search error: {str(e)}"
-            return SearchResult(
-                content=error_message,
-                source='coq_command',
-                relevance_score=0.0,
-                metadata={'query': query, 'error': str(e)},
-                result_size=len(error_message)
-            )
-    
-    def execute_coq_query(self, query_type: str, identifier: str = None, pattern: str = None, goal_context: str = "") -> SearchResult:
-        """Execute a Coq query with adaptive result reduction."""
-        return self.coq_search.execute_coq_query(query_type, identifier, pattern, goal_context)
-    

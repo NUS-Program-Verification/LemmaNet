@@ -1,4 +1,6 @@
+import copy
 import os
+import re
 
 from pathlib import Path
 from typing import Dict, Optional, Any, List
@@ -29,6 +31,7 @@ class ProofController:
         max_context_search: int = 3,
         history_file: str = "tactic_history.json",
         recording_output_dir: str = "data/statistics",
+        output_dir: Optional[str] = None,
         interactive: Optional[InteractiveConfig] = None
     ):
         
@@ -45,6 +48,11 @@ class ProofController:
         self.coq = coq_interface
         self.context_manager = context_manager
         self.coq_chat_session = context_manager.chat_session
+
+        # The run's output directory: where the proof tree is saved, beside the
+        # log and the resulting .v. None when the caller has no run directory,
+        # in which case the tree falls back to the proof file's own directory.
+        self.output_dir = output_dir
         
         self.is_successful = False
         self.give_up = False
@@ -59,7 +67,7 @@ class ProofController:
 
         # Initialize counters and history
         self.global_step_id = 0         # Global ID for tool call / proof step
-        self.gen_step_count = 0         # Global step count for tactic / HL / rollback
+        self.gen_step_count = 0         # Counts generated tactics and rollbacks toward max_steps
         self.successful_tactics = []    # Global successful tactics
         self.failed_tactics = []        # Global failed tactics
         self.query_commands = []        # Global query commands
@@ -246,7 +254,8 @@ class ProofController:
                 self.recorder.start_proof_recording(
                     proof_file=proof_file,
                     theorem_name=self.current_theorem_name,
-                    metadata={'max_steps': self.max_steps, 'controller_version': '1.0'}
+                    metadata={'max_steps': self.max_steps, 'controller_version': '1.0'},
+                    proof_file_path=self.coq.source_path
                 )
             except Exception as e:
                 self.logger.error(f"❌ Failed to start proof recording: {e}")
@@ -282,7 +291,8 @@ class ProofController:
         Finalize a proof attempt: record history, save tree, end recording.
         Called by prove_theorem() and InteractiveSessionManager.
         """
-        proof_file_dir = str(Path(self.coq.file_path).parent)
+        tree_dir = Path(self.output_dir) if self.output_dir else Path(self.coq.file_path).parent
+        tree_dir.mkdir(parents=True, exist_ok=True)
         prefix = self.current_theorem_name + "_"
 
         completion_message = (
@@ -296,8 +306,8 @@ class ProofController:
             self.logger.info(f"🔍 Recording successful proof with {len(tactics_with_states)} tactics")
             self._record_successful_proof(tactics_with_states)
 
-        self.proof_tree.save_to_png(str(Path(proof_file_dir) / "proof_tree_final"), prefix=prefix)
-        self.proof_tree.save_to_json(str(Path(proof_file_dir) / "proof_tree_final.json"), prefix=prefix)
+        self.proof_tree.save_to_png(str(tree_dir / "proof_tree_final"), prefix=prefix)
+        self.proof_tree.save_to_json(str(tree_dir / "proof_tree_final.json"), prefix=prefix)
 
         if self.enable_recording and self.recorder:
             try:
@@ -370,7 +380,7 @@ class ProofController:
             abort_pending = False
 
         tool_call_id = None
-        last_tool_success = False
+        should_optimize = False
         role = "user"
         proof_tree_str = self.proof_tree.get_proof_tree_string()
         prompt = self.context_manager.build_initial_prompt(proof_tree_str)
@@ -401,7 +411,7 @@ class ProofController:
                 self.logger.error(f"Error: Step count mismatch! expected={expected_coq_steps} != coq={current_step_count_coq}. Exiting early...")
                 exit(1)
 
-            decision, tool_call_id = self.context_manager.get_action(prompt, role=role, tool_call_id=tool_call_id, tool_success=last_tool_success)
+            decision, tool_call_id = self.context_manager.get_action(prompt, role=role, tool_call_id=tool_call_id, should_optimize=should_optimize)
 
             if decision is None:
                 self.logger.error(f"❌ Step {self.global_step_id}: Failed to parse LLM decision. Skipping step.")
@@ -418,10 +428,10 @@ class ProofController:
             decision_type = decision.get('type')
             decision_content = decision.get('content')
             role = "tool"
-            last_tool_success = False
+            should_optimize = False
 
             if decision_type == 'plan':
-                last_tool_success = True
+                should_optimize = True
                 prompt = self.context_manager.handle_plan_call(decision_content, tool_call_id)
                 print(visualizer.render_action('plan', decision_content))
                 self.logger.info(f"✅ Step {self.global_step_id}: PLAN FUNCTION CALLED!")
@@ -437,8 +447,7 @@ class ProofController:
                     prompt = "You have just queried this information. Please provide a different query."
                     self.logger.info(f"⚠️  Step {self.global_step_id}: REPEATED QUERY -- skipped!")
                     continue
-                self.query_commands.append(decision_content)
-                prompt = self.context_manager.handle_query_call(decision_content, tool_call_id)
+                prompt = self._run_query(decision_content, tool_call_id)
                 print(visualizer.render_action('query', decision_content))
                 if consecutive_queries == self.max_context_search:
                     prompt += "\n\nYou have hit the maximum number of 'query' calls. Please proceed with the current information until a successful 'tactic', 'helper_lemma', or 'rollback' is applied."
@@ -468,7 +477,7 @@ class ProofController:
                     else:
                         self._tactics_with_states[:] = []
                     self._refresh_helper_lemma_stack_from_history()
-                    last_tool_success = True
+                    should_optimize = True
                     _clear_error_tracking()
                     proof_tree_str = self.proof_tree.get_proof_tree_string()
                     self.logger.info(f"✅ Rollback successful: {rollback_distance} step{'s' if rollback_distance != 1 else ''} back to index {target_index} (step_number {target_step_number})")
@@ -509,7 +518,7 @@ class ProofController:
 
                 if hl_result['success']:
                     _clear_error_tracking()
-                    last_tool_success = True
+                    should_optimize = True
                     proof_tree_str = self.proof_tree.get_proof_tree_string()
 
                     if hl_result['replayed']:
@@ -551,9 +560,9 @@ class ProofController:
 
                 if tactic_content.startswith(("Search", "Print", "Check", "About")):
                     prompt = f"You have supplied a 'query' as a 'tactic'. Please call the 'query' tool instead.\n"
-                    prompt += self.context_manager.handle_query_call(decision_content, tool_call_id)
+                    query_response = self._run_query(decision_content, tool_call_id)
+                    prompt += query_response
                     self.logger.info(f"⚠️  Step {self.global_step_id}: QUERY AS TACTIC!")
-                    self.query_commands.append(decision_content)
                     self.gen_step_count -= 1
                     consecutive_queries += 1
                     consecutive_errors += 1
@@ -626,7 +635,7 @@ class ProofController:
                         prompt += "Application failed with supplied tactic, but hammer succeeded.\n"
 
                 # Tactic succeeded
-                last_tool_success = True
+                should_optimize = True
                 _clear_error_tracking()
                 self.logger.info(f"🏆 Tactic applied: '{tactic_content}'")
 
@@ -638,10 +647,29 @@ class ProofController:
                     tactic_content, subgoals_before, subgoals_after,
                     goals_before, current_goals_after, hypotheses_before, current_hypotheses_after
                 )
+                if not tactic_with_state:
+                    consecutive_errors += 1
+                    error_tactics.append(tactic_content)
+                    self.failed_tactics.append(tactic_content)
+                    failed_error = self.coq.get_last_error()
+                    prompt = f"Tactic application rejected: {failed_error}\n"
+                    yield {
+                        'type': 'tactic',
+                        'tactic': tactic_content,
+                        'success': False,
+                        'error': failed_error,
+                        'goals_after': goals_before,
+                        'proof_complete': False,
+                    }
+                    continue
                 tactic_with_state['source'] = 'agent'
                 self._tactics_with_states.append(tactic_with_state)
 
                 post_tactic_status = self.coq.get_proof_completion_status()
+                if post_tactic_status['ready_for_qed'] and not post_tactic_status['qed_already_applied']:
+                    # Rocq may still reject Qed after goals disappear.
+                    if self.coq.apply_qed():
+                        post_tactic_status = self.coq.get_proof_completion_status()
                 proof_complete = post_tactic_status['is_complete'] and post_tactic_status['qed_already_applied']
 
                 self.logger.info(f"✅ Step {self.global_step_id}: TACTIC APPLIED SUCCESSFULLY!")
@@ -686,6 +714,16 @@ class ProofController:
                 continue
 
         yield {'type': 'done', 'success': self.is_successful}
+
+    def _run_query(self, query_content: str, tool_call_id: str) -> str:
+        """Run a query and log whether it succeeded."""
+        self.query_commands.append(query_content)
+        response, success = self.context_manager.handle_query_call(query_content, tool_call_id)
+        if success:
+            self.logger.info(f"✅ Step {self.global_step_id}: QUERY completed: {query_content}")
+        else:
+            self.logger.warning(f"❌ Step {self.global_step_id}: QUERY failed: {query_content}")
+        return response
 
     ############################
     ##  Proof tree / state   ##
@@ -762,6 +800,11 @@ class ProofController:
                 goals_before, goals_after,
                 hyps_before, hyps_after
             )
+            if not tw:
+                # The tactic was already undone in Rocq; the stack is untouched
+                # because '}' is popped only after the loop.
+                self.logger.error(f"❌ Cached tactic rejected by proof tree during replay: {tactic}")
+                return False
             tw['source'] = source
             successful_tactics_with_states.append(tw)
             self.successful_tactics.append(tactic)
@@ -857,6 +900,21 @@ class ProofController:
         hypotheses_before = (self.coq.get_hypothesis() or '').strip()
 
         success = self._apply_tactic(assert_statement)
+        tactic_with_state = None
+        if success:
+            # Assert succeeded: record it, then open the sub-proof with '{'
+            subgoals_after_assert = self.coq.get_subgoals()
+            hypotheses_after_assert = self.coq.get_hypothesis()
+            goals_after_assert = self.coq.get_goal_str()
+
+            tactic_with_state = self._handle_successful_tactic(
+                assert_statement,
+                subgoals_before, subgoals_after_assert,
+                goals_before, goals_after_assert,
+                hypotheses_before, hypotheses_after_assert
+            )
+            # False means the proof tree rejected it and the assert was undone in Rocq
+            success = bool(tactic_with_state)
         if not success:
             result['error'] = self.coq.get_last_error()
         print(visualizer.render_action('helper_lemma', result, success), end='')
@@ -866,17 +924,6 @@ class ProofController:
             self.logger.info(f"⚠️  Step {self.global_step_id}: HELPER LEMMA TACTIC failed with error: {result['error']}")
             return result
 
-        # Assert succeeded: record it, then open the sub-proof with '{'
-        subgoals_after_assert = self.coq.get_subgoals()
-        hypotheses_after_assert = self.coq.get_hypothesis()
-        goals_after_assert = self.coq.get_goal_str()
-
-        tactic_with_state = self._handle_successful_tactic(
-            assert_statement,
-            subgoals_before, subgoals_after_assert,
-            goals_before, goals_after_assert,
-            hypotheses_before, hypotheses_after_assert
-        )
         tactic_with_state['source'] = source
         self._tactics_with_states.append(tactic_with_state)
 
@@ -902,6 +949,14 @@ class ProofController:
             goals_after_assert, goals_after_brace,
             hypotheses_after_assert, hypotheses_after_brace
         )
+        if not tactic_with_state:
+            # '{' was undone in Rocq; drop it from the stack. The assert stays
+            # applied, so its goal is left open in the unbraced proof.
+            self.helper_lemma_stack.pop()
+            result['error'] = self.coq.get_last_error()
+            self.failed_tactics.append("{")
+            self.logger.error(f"❌ Opening brace rejected by proof tree: {result['error']}")
+            return result
         tactic_with_state['source'] = source
         self._tactics_with_states.append(tactic_with_state)
 
@@ -937,16 +992,17 @@ class ProofController:
         """
         Close the innermost helper lemma sub-proof when its goal is discharged.
         The *_before arguments describe the state after the last tactic and before
-        '}', which is_helper_lemma_proof_complete() applies as a side effect.
+        the '}' that close_helper_lemma() appends.
 
         Returns None while the sub-proof is still open. record=False keeps the
         proof out of history, as when 'admit' discharged it.
         """
-        if not self.helper_lemma_stack or not self.coq.is_helper_lemma_proof_complete():
+        if not self.helper_lemma_stack:
+            return None
+        if not self.coq.is_helper_lemma_ready_to_close() or not self.coq.close_helper_lemma():
             return None
 
-        # '}' should have been applied in is_helper_lemma_proof_complete()
-        proof = self.coq.get_unproven_proof()
+        proof = self.coq._current_proof()
         assert proof and proof.steps and proof.steps[-1].text.strip() in ['}', ' }']
 
         self.logger.info(f"🎉 Helper lemma sub-proof completed! Closing brace applied")
@@ -971,6 +1027,11 @@ class ProofController:
             goals_before, goals_after_brace,
             hypotheses_before, hypotheses_after_brace
         )
+        if not tactic_with_state:
+            # '}' was undone in Rocq, so the sub-proof is open again
+            self.helper_lemma_stack.append('{')
+            self.logger.error(f"❌ Closing brace rejected by proof tree: {self.coq.get_last_error()}")
+            return None
         tactic_with_state['source'] = source
         self._tactics_with_states.append(tactic_with_state)
 
@@ -1051,10 +1112,16 @@ class ProofController:
         Handle successful tactic by updating proof tree. 
         Returns all the information about the tactic application as a dictionary.
         """
+        tree_snapshot = copy.deepcopy((
+            self.proof_tree.root,
+            self.proof_tree.open_subgoals,
+            self.proof_tree.active_node,
+            self.proof_tree.live_goals,
+        ))
         try:
-            self.successful_tactics.append(successful_tactic)
             # Update proof tree
             tactic_with_state = self._update_proof_tree(subgoals_before, subgoals_after, successful_tactic, goals_before, goals_after, hypotheses_before, hypotheses_after)
+            self.successful_tactics.append(successful_tactic)
             # Update in recorder
             if self.enable_recording and self.recorder:
                 self.recorder.update_proof_statistics(
@@ -1068,6 +1135,19 @@ class ProofController:
             
         except Exception as e:
             self.logger.error(f"❌ Error handling successful tactic: {e}")
+            (
+                self.proof_tree.root,
+                self.proof_tree.open_subgoals,
+                self.proof_tree.active_node,
+                self.proof_tree.live_goals,
+            ) = tree_snapshot
+            proof = getattr(self.coq, 'proof', None) if hasattr(self, 'coq') else None
+            if proof is not None and proof.steps:
+                self._restore_coq_step_count(len(proof.steps) - 1)
+                self.coq.last_error = (
+                    "Tactic was reverted because its goal transition could not "
+                    f"be represented safely: {e}"
+                )
             return False
 
     def _update_proof_tree(self, subgoals_before, subgoals_after, successful_tactic, goals_before, goals_after, hypotheses_before, hypotheses_after) -> Dict[str, Any]:
@@ -1076,41 +1156,68 @@ class ProofController:
         Returns the tactic_with_state dictionary.
         """
         try:
-            # Helper function to convert Goal object to string
-            def goal_to_str(goal) -> str:
-                """Convert Goal object to string for comparison."""
-                if hasattr(goal, 'ty'):
-                    return str(goal.ty).strip()
-                elif isinstance(goal, str):
-                    return goal.strip()
-                else:
-                    return str(goal).strip()
-                     
-            creates_branching = len(subgoals_after) > len(subgoals_before)
+            if not self.proof_tree.open_subgoals:
+                self.logger.warning(
+                    f"⚠️  No open subgoals to attach tactic [{successful_tactic}] to. Skipping node addition."
+                )
+            elif (
+                re.match(
+                    r"^\s*(?:cycle\b|focus\s+\d+\b|unfocus\b)",
+                    successful_tactic,
+                    re.IGNORECASE,
+                )
+                or re.fullmatch(
+                    r"\s*(?:\d+\s*:\s*)?[{}]\s*\.?\s*",
+                    successful_tactic,
+                )
+            ):
+                self.proof_tree.reorder_open_subgoals(subgoals_after)
+            elif re.match(r"^\s*all\s*:", successful_tactic, re.IGNORECASE):
+                if subgoals_after:
+                    raise ValueError(
+                        "all: is only proof-tree-safe when it closes every open goal"
+                    )
+                for target_index in reversed(range(len(self.proof_tree.open_subgoals))):
+                    self.proof_tree.attach_to_correct_subgoal(
+                        tactic=successful_tactic,
+                        goals_before=goals_before,
+                        goals_after="",
+                        hypotheses_before=hypotheses_before,
+                        hypotheses_after="",
+                        step_number=self.global_step_id,
+                        subgoals_before=subgoals_before,
+                        subgoals_after=subgoals_after,
+                        target_index=target_index,
+                        replacement_subgoals=[],
+                    )
+            else:
+                selector = re.match(r"^\s*(\d+)\s*:", successful_tactic)
+                target_index = int(selector.group(1)) - 1 if selector else 0
+                if not 0 <= target_index < len(subgoals_before):
+                    raise ValueError(f"Invalid goal selector index {target_index + 1}")
 
-            if creates_branching:
-                if self.proof_tree.open_subgoals:
-                    self.logger.debug(f"🌳 Branching tactic detected: {len(subgoals_before)} -> {len(subgoals_after)} subgoals")
-                    # Add branching node with intermediate subgoal nodes
-                    node = self.proof_tree.add_branching_node(
+                before_ids = self.proof_tree.goal_ids(subgoals_before)
+                after_ids = self.proof_tree.goal_ids(subgoals_after)
+                after_id_set = set(after_ids)
+                if before_ids != [node.goal_id for node in self.proof_tree.open_subgoals]:
+                    raise ValueError("Rocq and tree frontier IDs differ before the tactic")
+                unselected_ids = set(before_ids) - {before_ids[target_index]}
+                replacement_subgoals = [
+                    goal for goal in subgoals_after if goal.goal_id not in unselected_ids
+                ]
+                if len(replacement_subgoals) > 1:
+                    self.proof_tree.add_branching_node(
                         tactic=successful_tactic,
                         goals_before=goals_before,
                         goals_after=goals_after.strip() if goals_after else '',
                         hypotheses_before=hypotheses_before,
                         hypotheses_after=hypotheses_after.strip() if hypotheses_after else '',
                         step_number=self.global_step_id,
-                        subgoals=subgoals_after
+                        subgoals=replacement_subgoals,
+                        target_index=target_index,
                     )
-                    self.logger.debug(f"🌳 Added branching node: {len(subgoals_after)} subgoals created")
                 else:
-                    self.logger.warning(f"⚠️  No open subgoals to attach branching tactic [{successful_tactic}] to. Skipping node addition.")
-
-            else:
-                # Regular linear step - attach to correct subgoal
-                if self.proof_tree.open_subgoals:
-                    self.logger.debug(f"🌳 Linear tactic: attaching to correct subgoal")
-                    # Use the smart attachment method
-                    node = self.proof_tree.attach_to_correct_subgoal(
+                    self.proof_tree.attach_to_correct_subgoal(
                         tactic=successful_tactic,
                         goals_before=goals_before,
                         goals_after=goals_after.strip() if goals_after else '',
@@ -1118,28 +1225,26 @@ class ProofController:
                         hypotheses_after=hypotheses_after.strip() if hypotheses_after else '',
                         step_number=self.global_step_id,
                         subgoals_before=subgoals_before,
-                        subgoals_after=subgoals_after
-                    )                                 
-                else:
-                    # No open subgoals - add as regular node
-                    self.logger.debug(f"🌳 Linear tactic: no open subgoals, adding regular node")
-                    if self.proof_tree.open_subgoals:
-                        node = self.proof_tree.add_node(
-                            tactic=successful_tactic,
-                            goals_before=goals_before,
-                            goals_after=goals_after.strip() if goals_after else '',
-                            hypotheses_before=hypotheses_before,
-                            hypotheses_after=hypotheses_after.strip() if hypotheses_after else '',
-                            step_number=self.global_step_id,
-                            subgoals_after=subgoals_after
+                        subgoals_after=subgoals_after,
+                        target_index=target_index,
+                        replacement_subgoals=replacement_subgoals,
+                    )
+                # Shared evars can also solve goals outside the selected branch.
+                for index in reversed(range(len(self.proof_tree.open_subgoals))):
+                    node = self.proof_tree.open_subgoals[index]
+                    if node.goal_id in unselected_ids and node.goal_id not in after_id_set:
+                        self.proof_tree.attach_to_correct_subgoal(
+                            successful_tactic, goals_before, "", hypotheses_before, "",
+                            self.global_step_id, subgoals_before, subgoals_after,
+                            target_index=index, replacement_subgoals=[],
                         )
-                    else:
-                        self.logger.warning(f"⚠️  No open subgoals to attach tactic [{successful_tactic}] to. Skipping node addition.") 
+            self.proof_tree.reorder_open_subgoals(subgoals_after)
         
         except Exception as tree_error:
             import traceback
             self.logger.error(f"❌ Error updating proof tree: {tree_error}")
             self.logger.error(f"📋 Tree update traceback: {traceback.format_exc()}")
+            raise
         
         # --- End proof tree update ---
         return {
@@ -1161,9 +1266,70 @@ class ProofController:
             "failed_tactics": self.failed_tactics[-3:],  # Last 3 failed tactics
         }
 
-    def _apply_tactic(self, tactic: str) -> bool:
-        """Apply a single tactic to the current proof state."""
-        return self.coq.apply_tactic(tactic)
+    def _apply_tactic(self, tactic: str, allow_give_up: bool = False) -> bool:
+        """Apply a single tactic to the current proof state.
+
+        allow_give_up lets an explicit user 'admit' give up its goal. Given-up
+        goals never come back, so the tree can treat the goal as closed.
+        Shelved goals are still refused.
+        """
+        if re.match(r"^\s*abort\b", tactic, re.IGNORECASE):
+            self.coq.last_error = "Abort is not a proof step and cannot enter the proof tree"
+            return False
+        if re.search(
+            r"(?:^|[;.])\s*(?:shelve|shelve_unifiable|unshelve|give_up)\b",
+            tactic,
+            re.IGNORECASE,
+        ):
+            self.coq.last_error = (
+                "Tactics that hide or restore shelved goals are not supported "
+                "by proof-tree tracking"
+            )
+            return False
+
+        all_selector = re.match(r"^\s*all\s*:", tactic, re.IGNORECASE)
+        proof = getattr(self.coq, 'proof', None)
+        step_count = len(proof.steps) if proof is not None else 0
+        before_ids = set(self.proof_tree.goal_ids(self.coq.get_subgoals()))
+        success = self.coq.apply_tactic(tactic)
+        if not success:
+            return False
+        answer = self.coq._get_current_goals_cached()
+        config = answer.goals if answer is not None else None
+        hidden = []
+        if config is not None:
+            hidden = list(config.shelf) + ([] if allow_give_up else list(config.given_up))
+        if before_ids.intersection(self.proof_tree.goal_ids(hidden)):
+            self._restore_coq_step_count(step_count)
+            self.coq.last_error = "Tactic was reverted because a tracked goal was shelved or given up"
+            return False
+        if not all_selector:
+            return success
+
+        if not self.coq.get_subgoals():
+            return True
+
+        self._restore_coq_step_count(step_count)
+        self.coq.last_error = (
+            "The 'all:' tactical was reverted because it did not close every "
+            "open goal"
+        )
+        return False
+
+    def _restore_coq_step_count(self, target_count: int) -> None:
+        """Pop accepted steps until Rocq returns to ``target_count``."""
+        proof = getattr(self.coq, 'proof', None) or self.coq.get_unproven_proof()
+        if proof is None:
+            raise RuntimeError("Cannot restore Rocq state without an active proof")
+
+        while len(proof.steps) > target_count:
+            self.coq.proof_file.pop_step(proof)
+        if len(proof.steps) != target_count:
+            raise RuntimeError(
+                f"Could not restore Rocq to {target_count} proof steps"
+            )
+        self.coq.proof = proof
+        self.coq._invalidate_goal_caches()
    
     def _execute_rollback(self, successful_tactics_with_states: List[Dict], reason: str, proof_tree_str: str, rb_steps: int) -> Dict[str, Any]:
         """
@@ -1259,7 +1425,8 @@ class ProofController:
                 proof_tree_str_before = self.proof_tree.get_proof_tree_string()
                 self.logger.debug(f"\n{proof_tree_str_before[:200]}...\n")
                 
-                tree_result = self.proof_tree.delete_subtree_by_step_number(target_step_number)
+                tree_target_step = 0 if target_index == 0 else target_step_number
+                tree_result = self.proof_tree.delete_subtree_by_step_number(tree_target_step)
                 if tree_result:
                     self.logger.debug(f"🌳 Proof tree updated: kept step_number {target_step_number}, removed descendants")
                 else:
@@ -1291,10 +1458,16 @@ class ProofController:
                 # Step 4b: Refresh CoqInterface's cached proof object
                 # Get a fresh proof object that reflects the current file state
                 self.coq.proof = self.coq.get_unproven_proof()
+                self.coq._invalidate_goal_caches()
                 if self.coq.proof:
                     self.logger.debug(f"🔄 Refreshed proof object: now has {len(self.coq.proof.steps)} steps")
                 else:
                     self.logger.warning(f"⚠️ No proof object after rollback refresh")
+
+                if self.proof_tree:
+                    self.proof_tree.reorder_open_subgoals(
+                        self.coq.get_subgoals()
+                    )
             
             # Step 5: Record rollback in recorder if enabled
             if self.enable_recording and self.recorder:

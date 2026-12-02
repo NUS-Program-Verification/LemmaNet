@@ -35,3 +35,5 @@ proof-search/examples/*_lemma/
 offline-lemma/out/
 offline-lemma/tmp/
 ghost_vc*
+
+*_autorocq_*.v

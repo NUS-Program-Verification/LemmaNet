@@ -9,7 +9,7 @@ RUN apt-get install -y software-properties-common
 RUN apt install -y python3.11-dev python3.11-venv
 RUN apt install -y --fix-missing \
     git graphviz libcairo2-dev libexpat1-dev libgtk-3-dev libgtksourceview-3.0-dev \
-    zlib1g-dev adwaita-icon-theme-full curl libgmp-dev pkg-config bubblewrap
+    zlib1g-dev adwaita-icon-theme-full curl libgmp-dev pkg-config bubblewrap autoconf
 
 RUN apt install python3-pip -y
 
@@ -18,7 +18,7 @@ RUN opam init -y --bare --disable-sandboxing
 RUN opam switch create 4.14.0 ocaml-base-compiler.4.14.0 -y --jobs=1
 RUN eval $(opam env) && opam install dune -y
 
-RUN opam repo add coq-released https://coq.inria.fr/opam/released
+RUN opam repo add rocq-released https://rocq-prover.org/opam/released
 
 # python2.7 is a declared depext of the opam dependency set; without it
 # `opam switch import` stops to prompt and fails the build.
@@ -39,7 +39,7 @@ RUN git clone --recursive https://github.com/NUS-Program-Verification/LemmaNet.g
 
 WORKDIR /LemmaNet
 
-# Rocq 8.18.0 and the rest of the opam dependency set.
+# Rocq 9.0.0 and the rest of the opam dependency set.
 RUN opam update && opam switch import deps.opam -y
 
 RUN pip install -r requirement.txt

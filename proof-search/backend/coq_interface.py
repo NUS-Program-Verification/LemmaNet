@@ -1,5 +1,6 @@
 # backend/coq_interface.py
 
+import atexit
 import os
 import re
 import signal
@@ -10,6 +11,7 @@ from coqpyt.coq.structs import TermType
 from pathlib import Path
 from contextlib import contextmanager
 from utils.logger import setup_logger, clean_ansi_codes
+from utils.scratch import ScratchProof
 
 
 class CoqSessionDesync(RuntimeError):
@@ -32,11 +34,19 @@ class CoqInterface:
         - library_paths: List of library mappings [{"path": "/path", "name": "libname"}, ...]
         - auto_setup_coqproject: Whether to automatically create/update _CoqProject
         - coqproject_extra_options: Additional options for _CoqProject
+
         """
-        self.file_path = os.path.abspath(file_path)
+        self.logger = setup_logger("CoqInterface")
+
         if workspace is not None and not os.path.isabs(workspace):
             workspace = os.path.abspath(workspace)
         self.workspace = workspace
+
+        self._scratch = ScratchProof(file_path, self.logger, workspace=self.workspace)
+        self.source_path = str(self._scratch.source)
+        self.file_path = str(self._scratch.open())
+        self._scratch_cleanup = self._scratch.close
+        atexit.register(self._scratch_cleanup)
         
         # Library support attributes
         self.library_paths = library_paths or []
@@ -47,7 +57,6 @@ class CoqInterface:
         self.proof_file = None
         self.proof = None
         self.last_error = None
-        self.logger = setup_logger("CoqInterface")
 
         # Cache for recent goal queries so we avoid back-to-back LSP `proof_goals` calls
         # when the proof state hasn't changed.
@@ -128,7 +137,7 @@ class CoqInterface:
     def load(self):
         """Open the Coq file, run it, and set up for proof replay."""
         try:
-            self.close()
+            self._close_session()
             self._invalidate_cached_goal_state()
             self.logger.info(f"Loading Coq file: {self.file_path}")
             
@@ -170,7 +179,7 @@ class CoqInterface:
             return True
             
         except Exception as e:
-            self.close()
+            self._close_session()
             self.last_error = f"Failed to load file: {str(e)}"
             self.logger.error(self.last_error)
             return False
@@ -262,6 +271,30 @@ class CoqInterface:
         self.__cached_goals = current_goals
         self.__goal_cache_filled = True
         return current_goals
+
+    def _open_goal_count(self) -> Optional[int]:
+        """Count focused, background, shelved, and given-up goals.
+
+        Return ``None`` when structured goal state is unavailable.
+        """
+        goal_answer = self._get_current_goals_cached()
+        if goal_answer is None:
+            return None
+
+        goal_config = getattr(goal_answer, 'goals', None)
+        if goal_config is None:
+            return None
+
+        count = len(getattr(goal_config, 'goals', None) or [])
+        for before, after in getattr(goal_config, 'stack', None) or []:
+            count += len(before or []) + len(after or [])
+        count += len(getattr(goal_config, 'shelf', None) or [])
+        count += len(getattr(goal_config, 'given_up', None) or [])
+        return count
+
+    def has_open_goals(self) -> bool:
+        count = self._open_goal_count()
+        return count is not None and count > 0
     
     def get_raw_goal_str(self):
         """Return the string representation of the current goal."""
@@ -329,40 +362,30 @@ class CoqInterface:
             self.logger.error(f"Error getting goal string: {e}")
             return f"(error retrieving goals: {str(e)})"
     
+    @staticmethod
+    def format_hypotheses(goal) -> str:
+        """Render each hypothesis with its names, type, and any let-bound value."""
+        lines = []
+        for hyp in getattr(goal, 'hyps', None) or []:
+            names = ', '.join(getattr(hyp, 'names', None) or [])
+            ty = getattr(hyp, 'ty', '')
+            definition = getattr(hyp, 'definition', None)
+            if not names:
+                lines.append(str(ty))
+                continue
+            head = f"{names} := {definition}" if definition else names
+            lines.append(f"{head} : {ty}")
+        return '\n'.join(lines)
+
     def get_raw_hypothesis(self):
-        """Return the current hypotheses/context for the active proof state."""
+        """Return the first focused goal's hypotheses, one per line."""
         try:
-            proof = self.get_unproven_proof()
-            if not proof or not proof.steps:
+            subgoals = self.get_subgoals()
+            if not subgoals:
                 return ""
-            
-            # Get the last step's context/hypotheses
-            last_step = proof.steps[-1]
-            
-            # Try different ways to get hypotheses
-            if hasattr(last_step, 'hypotheses'):
-                hyp = last_step.hypotheses
-            elif hasattr(last_step, 'context'):
-                hyp = last_step.context
-            else:
-                return ""
-            
-            if not hyp:
-                return ""
-            
-            # Handle different hypothesis formats
-            if isinstance(hyp, dict):
-                if not hyp:
-                    return ""
-                hyp_lines = []
-                for name, value in hyp.items():
-                    hyp_lines.append(f"{name} : {value}")
-                return "\n".join(hyp_lines)
-            elif isinstance(hyp, list):
-                return "\n".join(str(h) for h in hyp)
-            else:
-                return str(hyp)
-                
+
+            return self.format_hypotheses(subgoals[0])
+
         except Exception as e:
             self.logger.error(f"Error getting hypotheses: {e}")
             return f"(error retrieving hypotheses: {str(e)})"
@@ -432,9 +455,17 @@ class CoqInterface:
             # Clean the tactic string
             tactic_clean = tactic.strip().replace('\n', '').replace('\r', '')
 
-            # Ensure tactic ends with period (except for { and } which don't need periods)
+            # Ensure tactics end with a period. Structural focus tokens are
+            # complete Rocq sentences without one.
             # Note: } should be applied as ' }' (with leading space, no period)
-            if not tactic_clean.endswith('.') and tactic_clean.strip() not in ['{', '}']:
+            structural_token = (
+                tactic_clean.strip() in ['{', '}', '-', '+', '*']
+                or re.fullmatch(r"\d+\s*:\s*\{", tactic_clean.strip())
+            )
+            if (
+                not tactic_clean.endswith('.')
+                and not structural_token
+            ):
                 tactic_clean += '.'
             
             # Special handling for closing brace: ensure it has a leading space
@@ -595,54 +626,40 @@ class CoqInterface:
         except Exception as e:
             self.logger.error(f"Error printing goals: {e}")
 
+    TERMINATORS = ['qed.', 'qed', 'defined.', 'defined']
+
+    def _current_proof(self):
+        """Return the proof being driven, including after CoqPyt removes it
+        from ``unproven_proofs`` on Qed.
+        """
+        return getattr(self, 'proof', None) or self.get_unproven_proof()
+
+    def _last_step_is_terminator(self, proof) -> bool:
+        if not proof or not proof.steps:
+            return False
+        return proof.steps[-1].text.strip().lower() in self.TERMINATORS
+
     def is_proof_complete(self) -> bool:
-        """Check if the current proof is complete."""
+        """Whether the current proof has no goals or carries a terminator."""
         try:
-            proof = self.get_unproven_proof()
+            proof = self._current_proof()
             if not proof:
-                self.logger.warning("No unproven proof found")
+                self.logger.warning("No proof found")
                 return False
             
             if not proof.steps:
                 return False
             
-            # Check if last step is Qed/Defined
-            last_step_text = proof.steps[-1].text.strip().lower()
-            if last_step_text in ['qed.', 'qed', 'defined.', 'defined']:
-                self.logger.debug(f"Found Qed/Defined step: {last_step_text}")
+            if self._last_step_is_terminator(proof):
+                self.logger.debug("Found Qed/Defined step")
                 return True
             
-            # Get current goals
-            goals = self.get_goal_str()
-            
-            # Check for "Proof finished" specifically
-            if goals and "proof finished" in goals.lower():
-                self.logger.debug("Found 'Proof finished' indicator")
-                return True
-            
-            if goals and "no more goals, but there are some goals you gave up" in goals.lower():
-                self.logger.debug("Found incomplete proof with given up goals")
-                return False
-            
-            # Check various indicators of completion
-            if not goals or goals.strip() in ["", "(no current goal)", "no more goals", "proof completed"]:
+            open_goal_count = self._open_goal_count()
+            if open_goal_count == 0:
                 self.logger.debug("No goals remaining - proof complete")
                 return True
-            
-            # Check if goals string indicates completion
-            goals_lower = goals.lower().strip()
-            completion_indicators = [
-                "proof finished",
-                "no more subgoals",
-                "proof complete",
-                "proof is completed",
-                "no more goals"
-            ]
-            
-            for indicator in completion_indicators:
-                if indicator in goals_lower:
-                    self.logger.debug(f"Found completion indicator: {indicator}")
-                    return True
+            if open_goal_count is not None:
+                return False
             
             # Check the proof file's internal state
             try:
@@ -667,59 +684,69 @@ class CoqInterface:
             # Conservative approach: if we can't check, assume incomplete
             return False
 
-    def is_helper_lemma_proof_complete(self) -> bool:
-        """
-        Check if a helper lemma (sub-proof) is complete and ready for closing brace '}'.
+    def is_helper_lemma_ready_to_close(self) -> bool:
+        """Whether the focused helper-lemma sub-proof has no goals left, so '}'
+        could close it. Reads the goal state only and never changes the file.
 
-        This follows the same pattern as is_ready_for_qed():
-        - Try to actually apply the closing brace '}'
-        - If it succeeds, the sub-proof is complete and we keep it
-        - If it fails, revert and return False
-
-        Returns:
-            True if '}' was successfully applied (sub-proof complete), False otherwise
+        Also True when '}' is already the last step, so the caller can finish
+        its bookkeeping. Bullets also open focus levels, so '}' can still be
+        refused; close_helper_lemma() is the definitive test.
         """
         try:
-            proof = self.get_unproven_proof()
+            proof = self._current_proof()
+            if not proof or not proof.steps:
+                return False
+            if proof.steps[-1].text.strip() == '}':
+                return True
+
+            goal_answer = self._get_current_goals_cached()
+            goal_config = getattr(goal_answer, 'goals', None) if goal_answer is not None else None
+            if goal_config is None:
+                self.logger.debug("No structured goal state available")
+                return False
+
+            focused = getattr(goal_config, 'goals', None) or []
+            stack = getattr(goal_config, 'stack', None) or []
+            return not focused and bool(stack)
+
+        except Exception as e:
+            self.logger.error(f"Error checking helper lemma completion: {e}")
+            return False
+
+    def close_helper_lemma(self) -> bool:
+        """Append '}' and keep it only if Rocq accepts it."""
+        try:
+            proof = self._current_proof()
             if not proof or not proof.steps:
                 return False
 
-            # Check if '}' is already the last step (avoid duplicate)
-            last_step_text = proof.steps[-1].text.strip()
-            if last_step_text == '}':
+            if proof.steps[-1].text.strip() == '}':
                 self.logger.debug("Closing brace '}' already applied")
                 return True
 
-            # Save the current step count so we can revert if needed
             original_step_count = len(proof.steps)
-
             try:
-                # Try to apply closing brace '}' - this is the definitive test
-                # NOTE: Use ' }' (with space, no period) as required by Coq syntax
-                self.proof_file.append_step(self.proof, " }")
-
-                # If we get here, '}' was successfully applied - keep it!
-                self.logger.info("✅ Closing brace '}' applied successfully - sub-proof is complete! Keeping '}' in file.")
+                # ' }' with a leading space and no period, as Rocq expects
+                self.proof_file.append_step(proof, " }")
+                self.logger.info("✅ Closing brace '}' applied - helper lemma sub-proof is complete.")
                 self._invalidate_goal_caches()
                 return True
 
             except Exception as brace_error:
-                # '}' failed - this means the sub-proof is not complete yet
-                self.logger.debug(f"Closing brace '}}' failed (sub-proof not ready): {brace_error}")
+                self.last_error = f"'}}' refused: {brace_error}"
+                self.logger.debug(f"Closing brace '}}' refused (sub-proof not finished): {brace_error}")
 
-                # Make sure we didn't accidentally add a step due to the failed attempt
                 if len(proof.steps) > original_step_count:
                     try:
-                        self.proof_file.pop_step(self.proof)
-                        self.logger.debug("Cleaned up failed '}}' attempt")
+                        self.proof_file.pop_step(proof)
+                        self.logger.debug("Cleaned up failed '}' attempt")
                     except Exception as cleanup_error:
                         self.logger.warning(f"Error cleaning up failed '}}': {cleanup_error}")
                 self._invalidate_goal_caches()
-
                 return False
 
         except Exception as e:
-            self.logger.error(f"Error checking helper lemma completion: {e}")
+            self.logger.error(f"Error closing helper lemma: {e}")
             return False
 
     # this version is wrong because it can poped one more step
@@ -955,7 +982,7 @@ class CoqInterface:
                 return False
             
             # Step 2: Reload the file with the cleared scripts
-            self.close()  # Close current session
+            self._close_session()
             
             if not self.load():  # Reload with cleared scripts
                 self.logger.error("Failed to reload file after clearing scripts")
@@ -980,12 +1007,6 @@ class CoqInterface:
             # Read the original file
             with open(file_path, 'r', encoding='utf-8') as f:
                 content = f.read()
-            
-            # Create backup
-            backup_path = file_path.with_suffix('.v.backup')
-            with open(backup_path, 'w', encoding='utf-8') as f:
-                f.write(content)
-            self.logger.debug(f"Created backup at {backup_path}")
             
             lines = content.split('\n')
             output = []
@@ -1023,8 +1044,8 @@ class CoqInterface:
             self.logger.error(self.last_error)
             return False
 
-    def close(self):
-        """Close the Coq interface and clean up resources."""
+    def _close_session(self):
+        """Close the current coq-lsp session without removing the scratch file."""
         try:
             if hasattr(self, 'proof_file') and self.proof_file:
                 try:
@@ -1045,7 +1066,19 @@ class CoqInterface:
         except Exception as e:
             self.logger.warning(f"Error during CoqInterface close: {e}")
             # Don't raise - just log and continue
+
+    def close(self):
+        """Close the session and remove the scratch file."""
+        try:
+            self._close_session()
+        finally:
+            atexit.unregister(self._scratch_cleanup)
+            self._scratch_cleanup()
     
+    def save_result(self, dest_dir, name: Optional[str] = None):
+        """Copy the proof the agent produced into dest_dir. Returns the path."""
+        return self._scratch.save(dest_dir, name)
+
     def force_close(self):
         try:
             self.logger.info("Forcing coq-lsp shutdown...")
@@ -1068,8 +1101,8 @@ class CoqInterface:
         pattern = r'coqpyt_aux_[0-9a-f]{32}'
         return re.sub(pattern, 'Top', text)
 
-    def search(self, query: str) -> str:
-        """Execute any Coq query command (Search, Print, Locate, About, Check, Print Assumptions) using aux_file."""
+    def execute_query(self, query: str) -> Optional[str]:
+        """Run a Coq query, returning None and setting last_error on failure."""
         try:
             self.last_error = None
             
@@ -1081,7 +1114,7 @@ class CoqInterface:
             # Ensure we have aux_file access
             if not hasattr(self.proof_file, "_ProofFile__aux_file"):
                 self.last_error = "aux_file not accessible"
-                return "aux_file not accessible"
+                return None
             
             aux_file = self.proof_file._ProofFile__aux_file
             
@@ -1104,10 +1137,13 @@ class CoqInterface:
         except Exception as e:
             self.last_error = f"Query error: {str(e)}"
             self.logger.error(self.last_error)
-            return self.last_error
+            return None
 
-    def _run_aux_query(self, aux_file, query: str, line_before: int) -> str:
-        """Extract the result of the query just appended to `aux_file`."""
+    def _run_aux_query(self, aux_file, query: str, line_before: int) -> Optional[str]:
+        """Extract the result of the query just appended to `aux_file`.
+
+        None means the query failed; see self.last_error.
+        """
         import time
 
         deadline = time.time() + min(float(self.timeout or 10), 10.0)
@@ -1121,15 +1157,20 @@ class CoqInterface:
 
         parts = query.split()
         if not parts:
-            return "Empty query"
+            self.last_error = "Empty query"
+            return None
 
         cmd_type = parts[0].lower()
 
         if cmd_type == "search":
             search_term = query[6:].strip().rstrip(".")
             if not search_term:
-                return "No search term provided"
+                self.last_error = "No search term provided"
+                return None
 
+            # _extract_search_results swallows its own exceptions so that polling
+            # can retry; it records the last one here instead.
+            self.last_error = None
             all_results = _poll(lambda: self._extract_search_results(
                 aux_file, search_term, line_before
             ))
@@ -1138,6 +1179,8 @@ class CoqInterface:
                 result_text = "\n".join(all_results)
                 self.logger.debug(f"Search found {len(all_results)} results")
                 return self._clean_coqpyt_module_names(result_text)
+            if self.last_error:
+                return None
             return "No results found."
 
         if cmd_type in ["print", "locate", "about", "check"]:
@@ -1175,10 +1218,12 @@ class CoqInterface:
 
                 return "No results found."
             except Exception as e:
+                self.last_error = f"Error executing {cmd_type}: {str(e)}"
                 self.logger.warning(f"Error executing {cmd_type} command: {e}")
-                return f"Error executing {cmd_type}: {str(e)}"
+                return None
 
-        return f"Unsupported query type: {cmd_type}"
+        self.last_error = f"Unsupported query type: {cmd_type}"
+        return None
 
     def _extract_search_results(self, aux_file, search_term, line_before):
         all_results = []
@@ -1229,6 +1274,9 @@ class CoqInterface:
                                 f"Skipped (proof goal or no colon): {message[:80]}..."
                             )
         except Exception as e:
+            # Still returns whatever was collected so the polling loop above can
+            # retry; the record here is what makes the final give-up visible.
+            self.last_error = f"Error executing Search: {e}"
             self.logger.warning(f"Error extracting search results: {e}")
         return all_results
 
@@ -1277,18 +1325,35 @@ class CoqInterface:
             }
 
     def is_ready_for_qed(self) -> bool:
-        """
-        Check if the proof is ready for Qed by actually trying to apply it.
-        If Qed succeeds, keep it. If Qed fails, pop it back out.
-        """
+        """Whether the proof could be closed now, without changing the file."""
         try:
-            proof = self.get_unproven_proof()
+            proof = self._current_proof()
+            if not proof or not proof.steps:
+                return False
+
+            if self._last_step_is_terminator(proof):
+                return True
+
+            open_goal_count = self._open_goal_count()
+            if open_goal_count is None:
+                self.logger.debug("No structured goal state available")
+                return False
+
+            return open_goal_count == 0
+
+        except Exception as e:
+            self.logger.error(f"Error checking if ready for Qed: {e}")
+            return False
+
+    def apply_qed(self) -> bool:
+        """Append Qed and retain it only if Rocq accepts it."""
+        try:
+            proof = self._current_proof()
             if not proof or not proof.steps:
                 return False
             
             # Check if Qed is already applied
-            last_step_text = proof.steps[-1].text.strip().lower()
-            if last_step_text in ['qed.', 'qed', 'defined.', 'defined']:
+            if self._last_step_is_terminator(proof):
                 self.logger.debug("Qed already applied")
                 return True  # Already has Qed, so it was ready
             
@@ -1298,7 +1363,7 @@ class CoqInterface:
             try:
                 # Try to apply Qed
                 formatted_qed = "\n  Qed."
-                self.proof_file.append_step(self.proof, formatted_qed)
+                self.proof_file.append_step(proof, formatted_qed)
                 
                 # If we get here, Qed was successfully applied
                 self.logger.info("✅ Qed applied successfully - proof is complete! Keeping Qed in file.")
@@ -1306,12 +1371,14 @@ class CoqInterface:
                 
                 return True
             
-            except Exception:
-                
+            except Exception as qed_error:
+                self.last_error = f"Qed refused: {qed_error}"
+                self.logger.info(f"❌ Qed refused: {qed_error}")
+
                 # Make sure we didn't accidentally add a step due to the failed attempt
                 if len(proof.steps) > original_step_count:
                     try:
-                        self.proof_file.pop_step(self.proof)
+                        self.proof_file.pop_step(proof)
                         self.logger.debug("Cleaned up failed Qed attempt")
                     except Exception as cleanup_error:
                         self.logger.warning(f"Error cleaning up failed Qed: {cleanup_error}")
@@ -1320,16 +1387,13 @@ class CoqInterface:
             return False
             
         except Exception as e:
-            self.logger.error(f"Error checking if ready for Qed: {e}")
+            self.logger.error(f"Error applying Qed: {e}")
             return False
 
     def get_proof_completion_status(self) -> dict:
-        """
-        Get comprehensive information about proof completion status.
-        Returns a dictionary with detailed status information.
-        """
+        """Return completion status without changing the proof."""
         try:
-            proof = self.get_unproven_proof()
+            proof = self._current_proof()
             goals = self.get_goal_str()
             
             status = {
@@ -1338,16 +1402,9 @@ class CoqInterface:
                 'current_goals': goals,
                 'is_complete': self.is_proof_complete(),
                 'ready_for_qed': self.is_ready_for_qed(),
-                'qed_already_applied': False
+                'qed_already_applied': self._last_step_is_terminator(proof),
             }
-            
-            if proof and proof.steps:
-                last_step_text = proof.steps[-1].text.strip().lower()
-                status['qed_already_applied'] = last_step_text in ['qed.', 'qed', 'defined.', 'defined']
-            
-            # Qed should have been applied if is_ready_for_qed()
-            assert status['qed_already_applied'] == status['ready_for_qed']
-        
+
             return status
             
         except Exception as e:
@@ -1454,8 +1511,8 @@ class CoqInterface:
             
             # Get CURRENT goals directly from proof_file (not from cached step.goals)
             current_goals = self._get_current_goals_cached()
-            
-            if not current_goals:
+
+            if current_goals is None:
                 self.logger.debug("No current goals available")
                 return []
             

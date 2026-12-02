@@ -283,3 +283,77 @@ def test_nested_lemmas_open_and_close_in_order(session):
     assert by_name["Houter"].proof_tactics == [
         "assert (Hinner: 0 = 0)", "{", "reflexivity.", "}",
     ] + HELPER_TACTICS + ["}"]
+
+
+def _reject_in_proof_tree(monkeypatch, controller, rejected: str):
+    """Make the proof tree refuse `rejected`, so _handle_successful_tactic undoes
+    it in Rocq and returns False, as it does for an unrepresentable transition."""
+    original = controller._update_proof_tree
+
+    def update(subgoals_before, subgoals_after, tactic, *args):
+        if tactic.strip() == rejected:
+            raise ValueError(f"test rejects {rejected!r}")
+        return original(subgoals_before, subgoals_after, tactic, *args)
+
+    monkeypatch.setattr(controller, "_update_proof_tree", update)
+
+
+def _last_step(controller):
+    return controller.coq._current_proof().steps[-1].text.strip()
+
+
+def test_assert_rejected_by_proof_tree_leaves_no_trace(session, monkeypatch):
+    controller = session.controller
+    session._do_user_tactic("intros i.")
+    _reject_in_proof_tree(monkeypatch, controller, f"assert (Hhelper: {HELPER_STATEMENT})")
+
+    result = controller.open_helper_lemma(f"assert (Hhelper: {HELPER_STATEMENT})", source="user")
+
+    assert not result["success"] and result["error"]
+    assert _tactics(controller) == ["intros i."]
+    assert controller.helper_lemma_stack == []
+    assert _last_step(controller) == "intros i."
+
+
+def test_open_brace_rejected_by_proof_tree_keeps_stack_in_sync(session, monkeypatch):
+    controller = session.controller
+    _reject_in_proof_tree(monkeypatch, controller, "{")
+
+    result = controller.open_helper_lemma(f"assert (Hhelper: {HELPER_STATEMENT})", source="user")
+
+    assert not result["success"] and result["error"]
+    assert controller.helper_lemma_stack == []
+    assert _tactics(controller) == [f"assert (Hhelper: {HELPER_STATEMENT})"]
+    assert _last_step(controller).startswith("assert")
+
+
+def test_close_brace_rejected_by_proof_tree_keeps_stack_in_sync(session, monkeypatch):
+    controller = session.controller
+    session._do_lemma(f"Hhelper: {HELPER_STATEMENT}")
+    _reject_in_proof_tree(monkeypatch, controller, "}")
+
+    for tactic in HELPER_TACTICS:
+        session._do_user_tactic(tactic)
+
+    # '}' was undone in Rocq, so the sub-proof is still open on both sides
+    assert controller.helper_lemma_stack == ["{"]
+    assert len(controller.helper_lemma_context()) == 1
+    assert _tactics(controller)[-1] == "reflexivity."
+    assert _last_step(controller) == "reflexivity."
+    assert controller.tactic_history.helper_lemma_entries == []
+
+
+def test_replay_rejected_by_proof_tree_falls_back_to_manual(session, monkeypatch):
+    controller = session.controller
+    session._do_lemma(f"Hhelper: {HELPER_STATEMENT}")
+    for tactic in HELPER_TACTICS:
+        session._do_user_tactic(tactic)
+    session._do_rollback(len(controller._tactics_with_states))
+
+    _reject_in_proof_tree(monkeypatch, controller, "unfold is_sint32.")
+    result = controller.open_helper_lemma(f"assert (Hhelper: {HELPER_STATEMENT})", source="user")
+
+    assert result["success"]
+    assert not result["replayed"]
+    assert controller.helper_lemma_stack == ["{"]
+    assert _last_step(controller) == "intros x."

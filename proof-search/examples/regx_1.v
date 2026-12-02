@@ -13,7 +13,7 @@ Require real.FromInt.
 Require map.Map.
 
 
-From Coq Require Import ZArith Lia.
+From Stdlib Require Import ZArith Lia.
 
 Open Scope Z_scope.
 
