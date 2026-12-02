@@ -56,7 +56,7 @@ class GPTClient:
         self.api_calls = 0
         
         # Initialize with system message
-        system_msg = "You are an expert in Coq theorem proving and Frama-C/WP verification. Generate valid Coq code that compiles with coqc."
+        system_msg = "You are an expert in Rocq theorem proving and Frama-C/WP verification. Generate valid Rocq 9.0 code that compiles with coqc."
         self.messages.append({"role": "system", "content": system_msg})
     
     def generate(self, prompt: str) -> str:
@@ -117,7 +117,7 @@ class ProofValidator:
     """Validates Coq proofs with automatic retry."""
     
     MAX_ATTEMPTS = 5
-    COQ_VERSION = "8.18.0"
+    COQ_VERSION = "9.0.0"
     AUTOROCQ_DIR = os.path.join(os.path.dirname(__file__), "..")
     DEFAULT_LIB_PATH = ["-R", os.path.join(AUTOROCQ_DIR, "benchmarks", "AutoRocq-bench", "libautorocq"), "libframac"]
     
@@ -143,10 +143,10 @@ class ProofValidator:
         Handles explanatory text, markdown blocks, various formats.
         """
         # Try markdown code blocks first (case-insensitive for Coq/coq)
-        matches = re.findall(r'```(?:coq|Coq)?\s*\n(.*?)```', response, re.DOTALL | re.IGNORECASE)
+        matches = re.findall(r'```(?:coq|Coq|rocq)?\s*\n(.*?)```', response, re.DOTALL | re.IGNORECASE)
         if matches:
             return max(matches, key=len).strip()
-        
+
         return response.strip()
     
     def compile_coq_file(self, filepath: str) -> Tuple[bool, str]:
@@ -243,13 +243,13 @@ Provide ONLY the corrected Coq code."""
 {source_code}
 
 YOUR TASK:
-Write a Coq-{self.COQ_VERSION} .v file with a proved goal that captures what the annotation states.
+Write a Rocq {self.COQ_VERSION} .v file with a proved goal that captures what the annotation states.
 
-CRITICAL REQUIREMENTS FOR COQ-{self.COQ_VERSION}:
-- Focus only on the highlighted property to prove 
+CRITICAL REQUIREMENTS FOR ROCQ {self.COQ_VERSION}:
+- Focus only on the highlighted property to prove
 - Use ONLY valid Coq syntax (NO ACSL: no \\forall integer, \\separated, \\valid, array[i])
 - Proper Coq function application: "f x y z" NOT "f(x, y, z)"
-- Import necessary libraries: "Require Import Lia." for arithmetic
+- Import necessary libraries: "From Stdlib Require Import Lia." for arithmetic
 - Open scopes if needed: "Open Scope Z_scope." for integers
 - The code MUST compile with coqc
 

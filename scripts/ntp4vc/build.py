@@ -27,10 +27,6 @@ DATA_WHY3_DIR = NTP4VC_ROOT / "data/why3"
 # Track libraries that have been built in this session
 _built_libraries: Set[str] = set()
 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
-if not OPENAI_API_KEY:
-    raise ValueError("OPENAI_API_KEY is not set in the environment")
-
 # Config template (everything except library_paths)
 CONFIG_TEMPLATE = {
     "llm": {
@@ -38,7 +34,7 @@ CONFIG_TEMPLATE = {
         "temperature": 0.0,
         "max_tokens": 2000,
         "timeout": 30,
-        "api_key": OPENAI_API_KEY,
+        "api_key": None,
         "enable_caching": True
     },
     "coq": {

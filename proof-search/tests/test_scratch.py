@@ -6,7 +6,7 @@ import pytest
 import main as main_module
 from tests.test_utils import create_coq_interface
 from utils.logger import setup_logger
-from utils.scratch import ScratchProof
+from utils.scratch import ScratchProof, add_missing_proof_keyword
 
 
 def test_save_uses_flat_numeric_suffixes(tmp_path):
@@ -108,3 +108,48 @@ def test_signal_before_output_directory_setup_exits_cleanly(monkeypatch):
         main_module.main()
 
     assert stopped.value.code == 128 + signal.SIGINT
+
+
+def test_bare_admitted_gets_proof_keyword():
+    text = (
+        "From Stdlib Require Import ZArith.\n"
+        "Theorem goal0 (x : Z) : (x + 0 = x)%Z.\n"
+        "Admitted.\n"
+    )
+    assert add_missing_proof_keyword(text) == (
+        "From Stdlib Require Import ZArith.\n"
+        "Theorem goal0 (x : Z) : (x + 0 = x)%Z.\n"
+        "Proof.\n"
+        "Admitted.\n"
+    )
+
+
+@pytest.mark.parametrize("text", [
+    "Theorem a : True.\nProof.\nAdmitted.\n",
+    "Theorem a : True. Proof. exact I. Qed.\n",
+    "Lemma a : True.\nexact I.\nAdmitted.\n",
+    "Definition Z.t := nat.\n",
+])
+def test_proof_keyword_left_alone(text):
+    assert add_missing_proof_keyword(text) == text
+
+
+def test_scratch_copy_adds_proof_but_source_is_untouched(tmp_path):
+    source = tmp_path / "vc.v"
+    original = "Theorem goal0 : forall n : nat, n = n.\nAdmitted.\n"
+    source.write_text(original)
+
+    scratch = ScratchProof(source)
+    path = scratch.open()
+    try:
+        assert path.read_text() == "Theorem goal0 : forall n : nat, n = n.\nProof.\nAdmitted.\n"
+        coq = create_coq_interface(str(path))
+        try:
+            assert coq.load(), coq.get_last_error()
+            assert [s.text.strip() for s in coq.proof.steps] == ["Proof."]
+        finally:
+            coq.close()
+    finally:
+        scratch.close()
+
+    assert source.read_text() == original

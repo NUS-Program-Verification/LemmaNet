@@ -458,10 +458,10 @@ def merge_coq_file(vc_file_path: Path, hl_file_path: Path) -> Set[str]:
         if stripped.startswith('Require') or stripped.startswith('From'):
             if 'ZArith' in stripped:
                 # Parse imports and filter out ZArith-related ones
-                # Handle both "Require Import X Y." and "From Coq Require Import X Y."
+                # Handle both "Require Import X Y." and "From Stdlib Require Import X Y."
                 match = re.match(r'^(From\s+\S+\s+)?Require\s+Import\s+(.*)\.', stripped)
                 if match:
-                    prefix = match.group(1) or ''  # "From Coq " or empty
+                    prefix = match.group(1) or ''  # "From Stdlib " or empty
                     imports = match.group(2).split()
                     filtered = [imp for imp in imports if 'ZArith' not in imp]
                     if filtered:
@@ -1064,8 +1064,6 @@ Use --skip-preprocessing to bypass all Ghost-VC processing and use only the orig
         if latest_autorocq:
             result_autorocq = result_dir / latest_autorocq.name
             shutil.move(str(latest_autorocq), str(result_autorocq))
-            # The prover works on a scratch copy and saves the proof into its
-            # output directory; keep the top-level .v as the final proof, as before.
             proved = result_autorocq / work_vc_file.name
             if proved.exists():
                 shutil.copy2(proved, result_dir / work_vc_file.name.replace(f"{parent_dir_clean}_", "", 1))

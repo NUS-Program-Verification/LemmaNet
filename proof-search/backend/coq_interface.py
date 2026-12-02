@@ -38,8 +38,8 @@ class CoqInterface:
         """
         self.logger = setup_logger("CoqInterface")
 
-        if workspace is not None and not os.path.isabs(workspace):
-            workspace = os.path.abspath(workspace)
+        if workspace is not None:
+            workspace = str(Path(workspace).resolve())
         self.workspace = workspace
 
         self._scratch = ScratchProof(file_path, self.logger, workspace=self.workspace)

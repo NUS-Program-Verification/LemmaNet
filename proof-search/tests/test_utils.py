@@ -58,7 +58,7 @@ def configure_test_library(config):
     """
     configured_path = os.getenv("AUTOROCQ_LIBRARY_PATH")
     library_path = Path(configured_path) if configured_path else (
-        PROJECT_ROOT.parent / "AutoRocq-bench" / "libautorocq"
+        PROJECT_ROOT.parent / "benchmarks" / "AutoRocq-bench" / "libautorocq"
     )
     library_path = library_path.resolve()
     if not (library_path / "BuiltIn.v").is_file():

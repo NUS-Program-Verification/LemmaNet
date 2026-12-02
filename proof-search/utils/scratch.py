@@ -11,6 +11,29 @@ from typing import Optional, Union
 _BUILD_SUFFIXES = (".vo", ".vok", ".vos", ".glob", ".aux")
 
 
+_STATEMENT = re.compile(
+    r"^[ \t]*(?:Theorem|Lemma|Goal|Example|Corollary|Proposition|Fact|Remark)\b", re.MULTILINE
+)
+_SENTENCE_END = re.compile(r"\.(?=\s|$)")
+_BARE_ADMITTED = re.compile(r"\s*Admitted\.")
+
+
+def add_missing_proof_keyword(text: str) -> str:
+    """Insert 'Proof.' where a statement is followed directly by 'Admitted.'."""
+    parts, pos = [], 0
+    for match in _STATEMENT.finditer(text):
+        if match.start() < pos:
+            continue
+        end = _SENTENCE_END.search(text, match.end())
+        if not end:
+            break
+        if _BARE_ADMITTED.match(text, end.end()):
+            parts += [text[pos:end.end()], "\nProof."]
+            pos = end.end()
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def _module_safe(stem: str) -> str:
     """Turn a file stem into something Coq accepts as a module name."""
     safe = re.sub(r"[^A-Za-z0-9_]", "_", stem)
@@ -35,6 +58,11 @@ class ScratchProof:
     def open(self) -> Path:
         """Create the scratch copy and return its path."""
         shutil.copyfile(self.source, self.path)
+        text = self.path.read_text(encoding="utf-8")
+        with_proof = add_missing_proof_keyword(text)
+        if with_proof != text:
+            self.path.write_text(with_proof, encoding="utf-8")
+            self._log("📄 Added 'Proof.' before a bare 'Admitted.' in the scratch copy")
 
         # CoqInterface regenerates _CoqProject from config on load, which would
         # otherwise leave the source tree modified too.

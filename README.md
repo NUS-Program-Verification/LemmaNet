@@ -226,7 +226,6 @@ While a helper lemma sub-proof is open, the prompt shows which lemma you are pro
 
 The paper's results can be reproduced by running all two benchmarks: `svcomp-ablation`, `svcomp-remaining`, `ntp4vc-ablation`, `ntp4vc-remaining`. 
 The list of VCs included in each benchmark can be found in `benchmarks/*.txt`.
-The paper's results were produced with Coq 8.18.0, at LemmaNet commit `f9ef077`; LemmaNet has since moved to Rocq 9.0.0.
 On average, running each theorem with GPT-5.2 costs ~$0.4 for SV-COMP theorems and ~$1.0 for NTP4VC theorems.
 
 #### SV-COMP Benchmark
