@@ -3,10 +3,11 @@
 Automated Coq proof validation - 2 steps:
 1. Generate initial Coq goal and proof from source code
 2. Generate helper lemmas based on WP goal
+
+Check generated declarations in the VC environment before the target theorem.
 """
 
 import sys
-import subprocess
 import os
 import re
 import json
@@ -18,23 +19,31 @@ import litellm
 litellm.drop_params = True  # drop unsupported params e.g. temperature
 
 
-def get_library_paths_from_config(config_path: str) -> list:
-    """
-    Read library paths from a JSON config file and return coqc -R arguments.
-    
-    Config format: {"coq": {"library_paths": [{"path": "...", "name": "..."}, ...]}}
-    Returns: list of strings like ["-R", "/path/to/lib", "libname", "-R", ...]
-    """
-    try:
-        with open(config_path, 'r') as f:
-            config = json.load(f)
-        lib_paths = config.get('coq', {}).get('library_paths', [])
-        args = []
-        for lib in lib_paths:
-            args.extend(["-R", lib['path'], lib['name']])
-        return args
-    except (FileNotFoundError, json.JSONDecodeError, KeyError):
-        return []
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "proof-search"))
+from lemma_checker import LemmaChecker
+
+
+# Declaration rules for the LLM; _classify enforces them.
+PROMPT_RULES = """Your declarations are checked after the VC environment and previously accepted declarations, before the target theorem.
+The checker rejects unsupported declarations and changes to the target theorem's elaborated type.
+
+Environment
+- Reuse definitions and imports already in the VC.
+- Do not add assumptions: Parameter, Axiom, Hypothesis, Variable, Conjecture, or Context.
+- Do not add imports, sections, modules, or includes.
+- Do not change options, scopes, notations, argument settings, opacity, transparency, or strategies.
+
+Declarations
+- You may add definitions, fixpoints, cofixpoints, inductives, records, proved lemmas and examples, and new Ltac definitions.
+- Do not use Program, typeclasses, instances, coercions, canonical structures, or mutual declarations.
+- Every declared name must be new, including Ltac names. Do not redefine an existing tactic with ::=.
+- The only allowed hints are #[export] Hint Resolve and #[export] Hint Rewrite.
+- Print, Search, Check, Locate, Show, and similar queries are ignored by the checker.
+
+Proofs
+- Do not restate or prove the target theorem, and do not use its name.
+- End each proof with Qed. or Defined.; do not use admit, Admitted, or Abort.
+"""
 
 
 class GPTClient:
@@ -114,19 +123,19 @@ class GPTClient:
 
 
 class ProofValidator:
-    """Validates Coq proofs with automatic retry."""
+    """Generate helper declarations and validate them inside the target VC."""
     
     MAX_ATTEMPTS = 5
     COQ_VERSION = "9.0.0"
-    AUTOROCQ_DIR = os.path.join(os.path.dirname(__file__), "..")
-    DEFAULT_LIB_PATH = ["-R", os.path.join(AUTOROCQ_DIR, "benchmarks", "AutoRocq-bench", "libautorocq"), "libframac"]
     
-    def __init__(self, output_dir: str, gpt_client: GPTClient, lib_path: list = None):
+    def __init__(self, output_dir: str, gpt_client: GPTClient, env: LemmaChecker, context: str):
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.gpt = gpt_client
         self.log_buffer = []
-        self.lib_path = lib_path if lib_path else self.DEFAULT_LIB_PATH
+        self.env = env
+        self.context = context  # Dependency context shown to the LLM.
+        self.accepted = []
     
     def log(self, msg: str):
         """Log message."""
@@ -149,16 +158,16 @@ class ProofValidator:
 
         return response.strip()
     
-    def compile_coq_file(self, filepath: str) -> Tuple[bool, str]:
-        """Compile Coq file with library path."""
-        cmd = ['coqc', *self.lib_path, os.path.abspath(filepath)]
-        self.log(f"Compile: {' '.join(cmd)}")
-        
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-            return (result.returncode == 0, result.stderr)
-        except Exception as e:
-            return (False, str(e))
+    def check_coq_code(self, coq_code: str, step_name: str) -> Tuple[bool, str]:
+        """Check candidate declarations in the VC and retain accepted ones."""
+        report = self.env.check(coq_code)
+        self.log(f"Check: {json.dumps(report.summary())}")
+        for decl in self.env.accept(report):
+            self.accepted.append({"step": step_name, "names": decl.names, "kind": decl.kind,
+                                  "status": decl.status, "text": decl.text, "original": decl.original})
+        rejected = not report.theorem_unchanged or any(
+            not decl.accepted and decl.status != "ignored" for decl in report.results)
+        return (not rejected, report.feedback())
     
     def generate_with_retry(self, initial_prompt: str, output_file: Path, step_name: str, 
                            return_response: bool = False) -> Tuple[str, str]:
@@ -186,19 +195,12 @@ class ProofValidator:
             self.log(f"Response:\n{response}\n")
             
             coq_code = self.extract_coq_code(response)
-            output_file.write_text(coq_code)
-            self.log(f"Generated: {output_file.name} ({len(coq_code)} bytes)")
             
-            if "\nSection " in coq_code or "\nModule " in coq_code:
-                current_prompt = f"The previous Coq code contains sections or modules. Remove them and try again."
-                continue
-            
-            if "\nadmit" in coq_code or "\nAdmitted." in coq_code:
-                current_prompt = f"The previous Coq code contains incomplete proofs with admits. Always write a complete proof for each lemma."
-                continue
-            
-            # Try to compile
-            success, compile_error = self.compile_coq_file(str(output_file))
+            # Each check includes declarations accepted in earlier attempts.
+            success, compile_error = self.check_coq_code(coq_code, step_name)
+            accepted = [u["text"] for u in self.accepted if u["step"] == step_name]
+            output_file.write_text("\n\n".join(accepted) + "\n")
+            self.log(f"Generated: {output_file.name} ({len(accepted)} accepted declarations)")
             
             if success:
                 self.log(f"{step_name} successful on attempt {attempt}")
@@ -219,14 +221,16 @@ PREVIOUS CODE:
 COMPILATION ERROR:
 {compile_error}
 
-Fix the errors to make it compile with coqc.
+Fix the reported errors so the requested declarations pass the VC check.
+Unlisted declarations and `Admitted` lemmas are already accepted, do not repeat them.
+Provide corrected versions of the listed ones only.
 If you are not able to resolve the errors, try to reduce the code to minimal working lemmas/proofs.
 
 Common errors:
 - Invalid Coq syntax (e.g. no ACSL syntax such as \\forall or \\separated)
 - Incorrect function application: f x y (NOT f(x,y))
-- Missing necessary libraries: e.g., "Require Import Lia." for error "reference not found"
-- Missing necessary scopes: e.g., "Open Scope bool_scope." for error "unknown interpretation '_ && _'"
+
+{PROMPT_RULES}
 
 Provide ONLY the corrected Coq code."""
     
@@ -242,6 +246,12 @@ Provide ONLY the corrected Coq code."""
 
 {source_code}
 
+The VC that Frama-C/WP generated for this property ends with this theorem:
+
+{self.env.target_statement}
+
+{self.context}
+
 YOUR TASK:
 Write a Rocq {self.COQ_VERSION} .v file with a proved goal that captures what the annotation states.
 
@@ -249,9 +259,9 @@ CRITICAL REQUIREMENTS FOR ROCQ {self.COQ_VERSION}:
 - Focus only on the highlighted property to prove
 - Use ONLY valid Coq syntax (NO ACSL: no \\forall integer, \\separated, \\valid, array[i])
 - Proper Coq function application: "f x y z" NOT "f(x, y, z)"
-- Import necessary libraries: "From Stdlib Require Import Lia." for arithmetic
-- Open scopes if needed: "Open Scope Z_scope." for integers
-- The code MUST compile with coqc
+- Each declaration MUST pass the VC check.
+
+{PROMPT_RULES}
 
 Provide ONLY the complete Coq .v file code."""
         
@@ -300,7 +310,8 @@ CRITICAL REQUIREMENTS:
 - For each helper lemma proposed, provide its proof 
 - Helper lemmas can be very specific to the WP goal (e.g., using constants from it)
 - Do NOT provide trivial helper lemmas like "forall P Q : Prop, P /\ Q -> P."
-- Do NOT wrap your definitions and helper lemmas in Section/Module.
+
+{PROMPT_RULES}
 
 Provide ONLY the complete Coq .v file containing helper lemmas."""
         
@@ -393,6 +404,9 @@ Provide the proof plan in plain text."""
         # Save token stats to separate file
         stats_file = self.output_dir / "token_usage.json"
         stats_file.write_text(json.dumps(stats, indent=2))
+
+        record = {"vc": str(self.env.vc_path), "target": self.env.target_name, "declarations": self.accepted}
+        (self.output_dir / "offline_lemmas.json").write_text(json.dumps(record, indent=2))
         
         self.save_log(f"ghost_vc_log.txt")
         
@@ -414,16 +428,13 @@ def main():
     parser.add_argument('--output-dir', default='.', help='Output directory')
     parser.add_argument('--api-key', help='LLM API key. LiteLLM can also read provider-specific environment variables.')
     parser.add_argument('--api-base', help='Optional LiteLLM API base URL')
-    parser.add_argument('--model', help='LiteLLM model name. Defaults to LLM_MODEL or openai/gpt-4.1')
+    parser.add_argument('--model', help='LiteLLM model name. Defaults to LLM_MODEL or openai/gpt-5.2-2025-12-11')
     parser.add_argument('--config', help='Path to JSON config file with Coq library paths')
     try:
         args = parser.parse_args()
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
-    
-    # Determine library paths from config file
-    lib_path = get_library_paths_from_config(args.config) if args.config else None
     
     # Read inputs
     source_code = Path(args.source).read_text(errors='ignore')
@@ -439,10 +450,11 @@ def main():
     
     # Run validation
     gpt = GPTClient(api_key=args.api_key, model=args.model, api_base=args.api_base)
-    validator = ProofValidator(args.output_dir, gpt, lib_path)
     
     try:
-        validator.run_validation(source_code, wp_goal, args.base_name)
+        with LemmaChecker(args.wp_goal, config_path=args.config) as env:
+            validator = ProofValidator(args.output_dir, gpt, env, env.llm_context().text())
+            validator.run_validation(source_code, wp_goal, args.base_name)
     except Exception as e:
         print(f"\nFAILED: {e}", file=sys.stderr)
         print(f"Check: {args.output_dir}/{args.base_name}_log.txt", file=sys.stderr)

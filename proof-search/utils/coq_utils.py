@@ -69,6 +69,14 @@ def _structured_dependencies(proof, file_context, file_path):
     return sorted(needed.values(), key=source_position)
 
 
+def _utf16_column(line, character):
+    """Index in a Python string for an LSP column, which counts UTF-16 units."""
+    encoded = line.encode("utf-16-le")
+    if not 0 <= character * 2 <= len(encoded):
+        raise ValueError("CoqPyt source column is outside the source line")
+    return len(encoded[:character * 2].decode("utf-16-le"))
+
+
 def _source_sentence(lines, step):
     """Slice an end-exclusive LSP range, whose columns count UTF-16 units."""
     start, end = step.ast.range.start, step.ast.range.end
@@ -77,13 +85,8 @@ def _source_sentence(lines, step):
     ) >= (end.line, end.character):
         raise ValueError("Invalid CoqPyt source range")
 
-    def column(position):
-        encoded = lines[position.line].encode("utf-16-le")
-        if not 0 <= position.character * 2 <= len(encoded):
-            raise ValueError("CoqPyt source column is outside the source line")
-        return len(encoded[:position.character * 2].decode("utf-16-le"))
-
-    first, last = column(start), column(end)
+    first = _utf16_column(lines[start.line], start.character)
+    last = _utf16_column(lines[end.line], end.character)
     if not lines[start.line][:first].strip():
         first = 0
     if start.line == end.line:
