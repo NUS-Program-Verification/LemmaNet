@@ -12,7 +12,7 @@ Require real.Real.
 Require real.RealInfix.
 Require real.FromInt.
 Require map.Map.
-Require Import Coq.ZArith.ZArith.
+From Stdlib Require Import ZArith.ZArith.
 Require Import Lia.
 
 Open Scope Z_scope.

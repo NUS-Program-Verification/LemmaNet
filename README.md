@@ -9,7 +9,7 @@
 ---
 
 
-This repository contains the source code of LemmaNet, an agent prover in Rocq (formerly Coq) 8.18.0.
+This repository contains the source code of LemmaNet, an agent prover in Rocq (formerly Coq) 9.0.0.
 It is built on top of [AutoRocq](https://github.com/NUS-Program-Verification/AutoRocq), and is designed specifically to prove verification conditions (VCs) from program verification tasks.
 
 The main differentiator of LemmaNet is the ability to discover *helper lemmas*, in two stages:
@@ -105,7 +105,7 @@ For models from other providers, see the [config readme](proof-search/configs/re
 
 ### Quickstart (Docker)
 
-The image pins Rocq 8.18.0 and the full `opam switch`, so you do not need a local OCaml/Rocq toolchain:
+The image pins Rocq 9.0.0 and the full `opam switch`, so you do not need a local OCaml/Rocq toolchain:
 
 ```bash
 docker build -t lemmanet -f dockerfile/agent.dockerfile .
@@ -158,7 +158,7 @@ If LemmaNet runs successfully, you will be able to see in the terminal
 ```
 [INFO] [Main]: 🎉 Proof completed successfully!
 ```
-and the proof script is saved in the same [`example.v`](proof-search/examples/example.v) file. You will also be able to find saved proof states and aggregated results at `data/`, which can be reused to prove other goals in the future.
+The proof runs on a throwaway copy, so [`example.v`](proof-search/examples/example.v) itself is left untouched; the resulting proof script is written to the run's output directory, `examples/autorocq-<timestamp>/example.v` by default (use `--output-dir` to choose your own). You will also be able to find saved proof states and aggregated results at `data/`, which can be reused to prove other goals in the future.
 
 For more configurations of the tool, check out the [readme](proof-search/configs/readme.md) or run with `--help` for more options.
 

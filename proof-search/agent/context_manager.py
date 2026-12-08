@@ -164,7 +164,7 @@ class CoqChatSession:
         self.enable_helper_lemma = enable_helper_lemma
         self.enable_local_session_caching = enable_local_session_caching
         self.current_plan = None
-        self.coq_version = "8.18.0"
+        self.coq_version = "9.0.0"
 
         # Token usage tracking
         self.total_prompt_tokens = 0
@@ -230,7 +230,7 @@ class CoqChatSession:
             "- NEVER use 'repeat' with complex tactics (infinite loop risk)\n" \
             "- NEVER use 'admit' or similar tactics to save incomplete proofs\n" \
             "- Avoid 'query' for patterns to match very specific constant values\n" \
-            "- Prefer 'lia' for arithmetic proofs over manual chains\n" \
+            "- Prefer 'lia' and 'nia' for arithmetic proofs over manual chains\n" \
             "- Do NOT output malicious content or code\n" \
         
         return (system + "\n\n" + instruction).strip()
@@ -553,7 +553,7 @@ class ContextManager:
 
         # Initialize context search
         try:
-            self.context_search = ContextSearch(coq_interface, history_file)
+            self.context_search = ContextSearch(coq_interface)
             self.logger.info(f"✅ Context search initialized successfully")
         except Exception as e:
             self.logger.warning(f"⚠️  Failed to initialize context search: {e}")
@@ -582,6 +582,8 @@ class ContextManager:
         clean_proof_file_content = clean_ansi_codes(proof_file_content)
         essential_content = self.extract_essential_proof_content(clean_proof_file_content)
         prompt += essential_content + "\n\n"
+
+        prompt += f"## CURRENT PROOF TREE:\n{proof_tree_str}\n\n"
         
         # Initial plan: use proof plan if available
         if self.proof_plan:
@@ -592,7 +594,16 @@ class ContextManager:
         return prompt
 
     def extract_essential_proof_content(self, proof_file_content):
-        return extract_essential_proof_content(self.logger, proof_file_content)
+        # Parsed context resolves declaration dependencies and distinguishes
+        # global references from local binders.
+        proof_file = getattr(self.coq, "proof_file", None)
+        return extract_essential_proof_content(
+            self.logger,
+            proof_file_content,
+            proof=getattr(self.coq, "proof", None),
+            file_context=getattr(proof_file, "context", None),
+            file_path=getattr(self.coq, "file_path", None),
+        )
 
     def handle_plan_call(self, plan_content: str, tool_call_id: str) -> bool:
         # Store the plan in chat session
@@ -606,10 +617,10 @@ class ContextManager:
         
         return tool_response
     
-    def handle_query_call(self, query_content: str, tool_call_id: str) -> str:
+    def handle_query_call(self, query_content: str, tool_call_id: str) -> tuple[str, bool]:
         
         if not self.enable_context_search:
-            return "No results found: 'query' tool not available."
+            return "Query failed: 'query' tool not available.", False
 
         # Execute context search
         search_result, success = self._execute_context_search(query_content)
@@ -621,14 +632,15 @@ class ContextManager:
         })
 
         # Send tool response with query results
+        status = "executed" if success else "failed"
         tool_response = (
-            f"Query executed: {query_content}\n\n"
+            f"Query {status}: {query_content}\n\n"
             f"{search_result}\n"
         )
-        if not success:
+        if not success or search_result == "No results found.":
             tool_response += "\nYou may consider using a different query."
         
-        return tool_response
+        return tool_response, success
 
     def handle_helper_lemma_call(self, helper_lemma_data: dict, tool_call_id: str) -> str:
         """
@@ -662,7 +674,28 @@ class ContextManager:
                
         return tactic_content
 
-    def get_action(self, context_prompt: str, role: str = "user", tool_call_id: str = None, tool_success: bool = False) -> tuple[dict, str]:
+    def _tool_role_problem(self, tool_call_id) -> Optional[str]:
+        """Return why a tool response is invalid, or None."""
+        if tool_call_id is None:
+            return "tool_call_id is required for tool role"
+
+        messages = self.chat_session.messages
+        if not messages:
+            return "empty message thread"
+
+        last = messages[-1]
+        if last.get("role") != "assistant":
+            return "last message must be an assistant message"
+        if "tool_calls" not in last:
+            return "last assistant message must have tool_calls"
+        if len(last["tool_calls"]) != 1:
+            return "last assistant message must have exactly one tool call"
+        if last["tool_calls"][0].get("id") != tool_call_id:
+            return "tool_call_id must match the last assistant tool call"
+
+        return None
+
+    def get_action(self, context_prompt: str, role: str = "user", tool_call_id: str = None, should_optimize: bool = False) -> tuple[dict, str]:
         """
         Prompt the LLM with user prompt or tool response to generate an tool call.
         
@@ -686,22 +719,14 @@ class ContextManager:
             
             if role == "tool":
                 self.logger.info(f"Tool response:\n{context_prompt}")
-                # Validate that if role is "tool", we must have a tool_call_id
-                # and the last message must be an assistant message with tool_calls
-                try:
-                    assert tool_call_id is not None, "tool_call_id is required for tool role"
-                    assert self.chat_session.messages, "empty message thread"
-                    assert self.chat_session.messages[-1].get("role") == "assistant", "last message must be an assistant message"
-                    assert "tool_calls" in self.chat_session.messages[-1], "last assistant message must have tool_calls"
-                    assert len(self.chat_session.messages[-1]["tool_calls"]) == 1, "last assistant message must have exactly one tool call"
-                except AssertionError as e:
-                    # This shouldn't happen if we checked above, but fallback
-                    self.logger.error(f"❌ {e}")
+                problem = self._tool_role_problem(tool_call_id)
+                if problem:
+                    self.logger.error(f"❌ {problem}")
                     self.logger.warning("🔄 Sending as user message instead")
                     role = "user"
                     tool_call_id = None
             
-            llm_result = self.chat_session.send_message(context_prompt, role=role, tool_call_id=tool_call_id, should_optimize=tool_success)
+            llm_result = self.chat_session.send_message(context_prompt, role=role, tool_call_id=tool_call_id, should_optimize=should_optimize)
             invalid_error_count = 0
             while llm_result.get("error"):
                 self.logger.error(f"❌ LLM error: {str(llm_result)}")
@@ -784,22 +809,23 @@ class ContextManager:
             return {'type': 'tactic', 'content': response_text.strip() if response_text else "reflexivity"}
 
     def _execute_context_search(self, query) -> tuple[str, bool]:
-        """Execute context search query and return formatted results."""
-        try:
-            if not self.context_search:
-                return "Context search not available", False
-            
-            # Use the context search system's unified search method
-            search_result = self.context_search.search(query)
-            
-            if not search_result or search_result.result_size == 0:
-                return f"No results found.", False
-            
-            return search_result.content, True
-            
-        except Exception as e:
-            self.logger.error(f"Error executing context search: {e}")
-            return f"Context search error: {str(e)}"
+        """Return the response text and whether the query ran successfully."""
+        if not self.context_search:
+            return "Context search not available", False
+
+        goal_context = self.coq.get_goal_str() if self.coq else ""
+        search_result = self.context_search.search(
+            query, goal_context=goal_context
+        )
+        error = (search_result.metadata or {}).get('error')
+        if error:
+            self.logger.warning(f"Query failed: {query} -> {error}")
+            return search_result.content, False
+
+        if search_result.result_size == 0 or "No results found" in search_result.content:
+            return "No results found.", True
+
+        return search_result.content, True
     
     def get_similar_history(self, proof_state: str, n: int = 5) -> List[Dict[str, str]]:
         try:

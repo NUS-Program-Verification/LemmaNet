@@ -2,6 +2,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 # Add project root to path
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -12,9 +14,10 @@ from backend.coq_interface import CoqInterface
 from agent.context_manager import ContextManager
 from agent.proof_controller import ProofController
 from utils.config import ProofAgentConfig
+from tests.test_utils import configure_test_library, temp_example_copy, create_coq_interface
 
 # --- CONFIGURATION ---
-coq_file = PROJECT_ROOT / "examples" / "main_loop_invariant_2_established_Coq.v"
+coq_file = temp_example_copy("main_loop_invariant_2_established_Coq.v")
 config_file = PROJECT_ROOT / "configs" / "default_config.json"
 
 def print_current_goals(coq_interface):
@@ -101,6 +104,7 @@ def clean_proof_file(file_path):
         traceback.print_exc()
         return False
 
+@pytest.mark.llm
 def test_llm_proof_generation_with_controller():
     """Test LLM-based proof generation using ProofController with built-in error handling"""
     print("🤖🔧 Testing LLM-based proof generation using ProofController with error handling...")
@@ -108,13 +112,13 @@ def test_llm_proof_generation_with_controller():
     try:
         # **CRITICAL: Clean the proof file first before loading**
         print("🧹 Step 1: Clean the proof file to remove any completed proof")
-        clean_success = clean_proof_file(coq_file)
-        if not clean_success:
-            print("❌ Failed to clean proof file - cannot proceed")
-            return False
+        assert clean_proof_file(coq_file)
         
         # Load configuration from file
-        config = ProofAgentConfig.from_file(str(config_file))
+        config = configure_test_library(ProofAgentConfig.from_file(str(config_file)))
+        config.llm.api_key = config.llm.api_key or os.getenv("OPENAI_API_KEY")
+        if not config.llm.api_key:
+            pytest.skip("requires an LLM API key")
         print(f"✅ Loaded configuration from {config_file}")
         print(f"📚 Library paths configured: {len(config.coq.library_paths)}")
         for lib in config.coq.library_paths:
@@ -122,23 +126,12 @@ def test_llm_proof_generation_with_controller():
         print(f"⚙️ Auto setup CoqProject: {config.coq.auto_setup_coqproject}")
         
         # Initialize CoqInterface using configuration
-        coq_interface = CoqInterface(
-            file_path=str(coq_file),
-            workspace=config.coq.workspace or str(coq_file.parent),
-            library_paths=config.coq.library_paths,
-            auto_setup_coqproject=config.coq.auto_setup_coqproject,
-            coqproject_extra_options=config.coq.coqproject_extra_options,
-            timeout=config.coq.timeout
-        )
+        coq_interface = create_coq_interface(coq_file, config=config)
         
         try:
             print("✅ Created CoqInterface with auto-configured libraries")
             
             # Load the cleaned file
-            success = coq_interface.load()
-            if not success:
-                print(f"❌ Failed to load cleaned file: {coq_interface.get_last_error()}")
-                return False
             
             print("✅ Cleaned file loaded successfully")
             
@@ -147,7 +140,8 @@ def test_llm_proof_generation_with_controller():
             context_manager = ContextManager(
                 coq_interface,
                 api_key=config.llm.api_key,
-                enable_history_context=getattr(config, "enable_history_context", True)
+                enable_history_context=getattr(config, "enable_history_context", True),
+                enable_context_search=getattr(config, "enable_context_search", True),
             )            
             chat_session = context_manager.chat_session
 
@@ -176,9 +170,9 @@ def test_llm_proof_generation_with_controller():
                 coq_interface=coq_interface,
                 context_manager=context_manager,
                 max_steps=100,  # Reasonable limit for testing
-                enable_context_search=getattr(config, "enable_context_search", True),
                 enable_error_feedback=getattr(config, "enable_error_feedback", True),
                 max_context_search=getattr(config, "max_context_search", 3),
+                output_dir=str(coq_file.parent),
             )
             print("✅ ProofController initialized successfully")
             
@@ -186,9 +180,7 @@ def test_llm_proof_generation_with_controller():
             status = coq_interface.get_proof_status()
             print(f"📊 Proof status after cleaning: loaded={status.get('has_proof')}, steps={status.get('proof_steps')}")
             
-            if not status.get("has_proof", False):
-                print("❌ No proof loaded properly after cleaning")
-                return False
+            assert status.get("has_proof", False), status
             
             print(f"🎯 Working on clean proof with {status['proof_steps']} initial steps")
             
@@ -221,7 +213,7 @@ def test_llm_proof_generation_with_controller():
             
             print(f"📊 Controller Statistics:")
             print(f"   - Success: {is_successful}")
-            print(f"   - Steps taken: {controller.step_count}/{controller.max_steps}")
+            print(f"   - Steps taken: {controller.gen_step_count}/{controller.max_steps}")
             print(f"   - Successful tactics: {len(controller.successful_tactics)}")
             print(f"   - Query commands: {len(controller.query_commands)}")
             print(f"   - Failed tactics: {len(controller.failed_tactics)}")
@@ -302,17 +294,14 @@ def test_llm_proof_generation_with_controller():
                 print("   - May need improved error feedback strategies")
                 print("   - Controller framework is working but needs tuning")
             
-            return is_complete
+            assert is_complete
         
         finally:
             # Always clean up
             coq_interface.close()
             
     except Exception as e:
-        print(f"❌ ProofController test failed: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
+        pytest.fail(f"LLM proof generation failed: {e}")
 
 if __name__ == "__main__":
     print("=" * 70)
@@ -333,7 +322,8 @@ if __name__ == "__main__":
     
     # Test ProofController with built-in error handling
     print("🤖🔧 Testing ProofController with built-in error handling...")
-    controller_success = test_llm_proof_generation_with_controller()
+    test_llm_proof_generation_with_controller()
+    controller_success = True
     
     # Final summary
     print("\n" + "="*70)
