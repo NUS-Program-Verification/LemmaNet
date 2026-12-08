@@ -13,39 +13,9 @@ SCRIPT_DIR = Path(__file__).parent
 AUTOROCQ_DIR = SCRIPT_DIR.parent
 LEMMA_DIR = AUTOROCQ_DIR / "offline-lemma"
 BENCHMARKS_DIR = AUTOROCQ_DIR / "benchmarks"
-NTP4VC_SRC_BASE = BENCHMARKS_DIR / "ntp4vc"
-PROOF_SEARCH_DIR = AUTOROCQ_DIR / "proof-search"
-SHARED_CONFIG_FILE = PROOF_SEARCH_DIR / "configs" / "local.json"
 
-# Benchmark configurations
-# config_type: "shared" uses a single shared config file for all files (svcomp)
-#              "per_file" uses a per-file local.json in each .v file's parent dir (ntp4vc)
-BENCHMARK_CONFIGS = {
-    "svcomp-ablation": {
-        "root": BENCHMARKS_DIR / "AutoRocq-bench" / "benchmarks" / "svcomp",
-        "file": BENCHMARKS_DIR / "svcomp-ablation.txt",
-        "source_base": None,
-        "config_type": "shared",
-    },
-    "svcomp-remaining": {
-        "root": BENCHMARKS_DIR / "AutoRocq-bench" / "benchmarks" / "svcomp",
-        "file": BENCHMARKS_DIR / "svcomp-remaining.txt",
-        "source_base": None,
-        "config_type": "shared",
-    },
-    "ntp4vc-ablation": {
-        "root": BENCHMARKS_DIR / "ntp4vc",
-        "file": BENCHMARKS_DIR / "ntp4vc-ablation.txt",
-        "source_base": NTP4VC_SRC_BASE,
-        "config_type": "per_file",
-    },
-    "ntp4vc-remaining": {
-        "root": BENCHMARKS_DIR / "ntp4vc",
-        "file": BENCHMARKS_DIR / "ntp4vc-remaining.txt",
-        "source_base": NTP4VC_SRC_BASE,
-        "config_type": "per_file",
-    },
-}
+sys.path.insert(0, str(SCRIPT_DIR))
+from benchmarks import BENCHMARK_CONFIGS, SHARED_CONFIG_FILE
 
 # C type keywords for function signature detection
 TYPE_KEYWORDS = ('void', 'int', 'bool', 'char', 'size_t', 'size_type', 'struct', 'static', 'inline', 'unsigned', 'u8')
@@ -881,7 +851,8 @@ def main():
     )
     parser.add_argument('--benchmark', choices=list(BENCHMARK_CONFIGS.keys()),
                        help='Benchmark name')
-    parser.add_argument('--output-dir', default='./out', help='Output directory')
+    parser.add_argument('--output-dir', default=None,
+                       help='Output directory (default: the benchmark result directory)')
     parser.add_argument('--api-key', help='OpenAI API key')
     parser.add_argument('--model', default='gpt-5.2', help='Model to use')
     parser.add_argument('--max-items', type=int, help='Max items to process')
@@ -894,6 +865,7 @@ def main():
     source_base = config.get('source_base')
     lemma_list_file = config['file']
     config_type = config.get('config_type', 'shared')
+    output_dir = args.output_dir or str(config['gvc_result_dir'])
     
     api_key = args.api_key or os.environ.get('OPENAI_API_KEY')
     if not api_key:
@@ -923,7 +895,7 @@ def main():
     for i, v_file in enumerate(lemma_files, 1):
         print(f"\n[{i}/{len(lemma_files)}]")
         if process_proof(v_file, benchmarks_dir, source_base, config_type,
-                         args.output_dir, api_key, args.model):
+                         output_dir, api_key, args.model):
             success += 1
     
     # Summary

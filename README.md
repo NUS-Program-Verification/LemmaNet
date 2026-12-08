@@ -93,6 +93,7 @@ This will take one or two minutes. After completion, you will find the generated
 - ghost_vc_helper_lemmas.v    # offline helper lemmas
 - proof_plan.txt              # Natural language proof plan
 - ghost_vc_log.txt            # Saved log
+- offline_lemmas.json         # Accepted declarations and their proof statuses
 ```
 
 ---
@@ -350,6 +351,7 @@ proof-search/                      # Directory of proof agent src
 
 scripts/                           # Directory of scripts
 ├── analyze/                       # Analysis scripts of final results
+├── benchmarks.py                  # Benchmark lists and configs
 ├── run_discovery.py               # Batch offline lemma generation
 ├── run.py                         # Batch run
 └── get_results.py                 # Parser of .json results

@@ -21,6 +21,19 @@ class CoqSessionDesync(RuntimeError):
     interface/session explicitly instead of taking a hard process exit.
     """
 
+
+def coqproject_lines(library_paths: List[Dict[str, str]],
+                     extra_options: Optional[List[str]] = None,
+                     workspace: Optional[str] = None) -> List[str]:
+    """Build _CoqProject lines for the configured libraries."""
+    lines = []
+    for lib_config in library_paths:
+        lib_path = CoqInterface._resolve_library_path(lib_config["path"], workspace)
+        CoqInterface._validate_library_path(lib_path, lib_config["name"])
+        lines.append(f"-R {lib_path} {lib_config['name']}")
+    return lines + list(extra_options or [])
+
+
 class CoqInterface:
     def __init__(self, file_path: str, workspace: Optional[str] = None, 
                  library_paths: Optional[List[Dict[str, str]]] = None,
@@ -104,26 +117,10 @@ class CoqInterface:
             
             self.logger.debug(f"Setting up _CoqProject at {coqproject_path}")
             
-            # Create _CoqProject content
-            content_lines = []
-            
-            # Add library mappings
-            for lib_config in self.library_paths:
-                lib_path = lib_config["path"]
-                lib_name = lib_config["name"]
-                
-                # Ensure we use absolute paths for reliability
-                lib_path = self._resolve_library_path(lib_path, self.workspace)
-                self._validate_library_path(lib_path, lib_name)
-                
-                content_lines.append(f"-R {lib_path} {lib_name}")
-                self.logger.debug(f"  Added library mapping: {lib_path} -> {lib_name}")
-            
-            # Add extra options
-            for option in self.coqproject_extra_options:
-                content_lines.append(option)
-                self.logger.debug(f"  Added extra option: {option}")
-            
+            content_lines = coqproject_lines(self.library_paths, self.coqproject_extra_options, self.workspace)
+            for line in content_lines:
+                self.logger.debug(f"  Added: {line}")
+
             # Write _CoqProject file
             with open(coqproject_path, 'w') as f:
                 f.write('\n'.join(content_lines) + '\n')
