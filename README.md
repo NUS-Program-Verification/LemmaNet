@@ -366,10 +366,19 @@ If you are interested in the work, consider joining the [Discord](https://discor
 If you use our work for academic research, please cite our paper:
 
 ```
-@inproceedings{lemmanet,
-  title={Automated Lemma Discovery in Agentic Program Verification},
-  author={Zhao, Huan and Tu, Haoxin and Liu, Zhengyao and Rinard, Martin and Roychoudhury, Abhik},
-  booktitle={2026 41th IEEE/ACM International Conference on Automated Software Engineering (ASE)},
-  year={2026}
+@inproceedings{lemmanet-ase26,
+    author = {Zhao, Huan and Tu, Haoxin and Liu, Zhengyao and Rinard, Martin C. and Roychoudhury, Abhik},
+    title = {Automated Lemma Discovery in Agentic Program Verification},
+    year = {2026},
+    isbn = {9798400728822},
+    publisher = {Association for Computing Machinery},
+    address = {New York, NY, USA},
+    url = {https://doi.org/10.1145/3832783.3834356},
+    doi = {10.1145/3832783.3834356},
+    booktitle = {Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering},
+    pages = {323–335},
+    numpages = {13},
+    location = {Munich, Germany},
+    series = {ASE '26}
 }
 ```
